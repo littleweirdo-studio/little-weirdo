@@ -4,7 +4,7 @@
 //! [`Synth::control`](super::Synth::control) to access live adjustments through
 //! this separate interface.
 
-use super::{data::frequencies::MIDI2FREQ, Synth, AMOUNT_OF_VOICES};
+use super::{Synth, AMOUNT_OF_VOICES};
 use crate::{
     effects::{
         filter::{FilterSlope, KindOfFilter},
@@ -12,10 +12,571 @@ use crate::{
     },
     synth::{
         noise::NoiseKind,
-        patch::{Patch, SynthConfiguration},
+        patch::{Patch, SynthConfiguration, SynthMode},
     },
 };
 extern crate alloc;
+
+/// Physical oscillators affected by a voice parameter adjustment.
+///
+/// In FM mode, oscillator configuration changes skip modulators, even when
+/// their group is selected. Mixer gain changes still affect the whole group.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VoiceGroup {
+    /// All eight oscillators.
+    All,
+    /// The first oscillator in each consecutive pair (1, 3, 5, 7).
+    First,
+    /// The second oscillator in each consecutive pair (2, 4, 6, 8).
+    Second,
+    /// The first oscillator in each four-oscillator note (1, 5).
+    BiFirst,
+    /// The second oscillator in each four-oscillator note (2, 6).
+    BiSecond,
+    /// The third oscillator in each four-oscillator note (3, 7).
+    BiThird,
+    /// The fourth oscillator in each four-oscillator note (4, 8).
+    BiFourth,
+    /// The first oscillator in a mono note.
+    MonoFirst,
+    /// The second oscillator in a mono note.
+    MonoSecond,
+    /// The third oscillator in a mono note.
+    MonoThird,
+    /// The fourth oscillator in a mono note.
+    MonoFourth,
+    /// The fifth oscillator in a mono note.
+    MonoFifth,
+    /// The sixth oscillator in a mono note.
+    MonoSixth,
+    /// The seventh oscillator in a mono note.
+    MonoSeventh,
+    /// The eighth oscillator in a mono note.
+    MonoEighth,
+}
+
+impl VoiceGroup {
+    /// Index of the first oscillator in the group.
+    pub const fn representative_index(self) -> usize {
+        match self {
+            Self::All | Self::First | Self::BiFirst | Self::MonoFirst => 0,
+            Self::Second | Self::BiSecond | Self::MonoSecond => 1,
+            Self::BiThird | Self::MonoThird => 2,
+            Self::BiFourth | Self::MonoFourth => 3,
+            Self::MonoFifth => 4,
+            Self::MonoSixth => 5,
+            Self::MonoSeventh => 6,
+            Self::MonoEighth => 7,
+        }
+    }
+
+    pub(super) fn contains(self, index: usize) -> bool {
+        match self {
+            Self::All => true,
+            Self::First => index % 2 == 0,
+            Self::Second => index % 2 == 1,
+            Self::BiFirst => index % 4 == 0,
+            Self::BiSecond => index % 4 == 1,
+            Self::BiThird => index % 4 == 2,
+            Self::BiFourth => index % 4 == 3,
+            Self::MonoFirst | Self::MonoSecond | Self::MonoThird | Self::MonoFourth
+            | Self::MonoFifth | Self::MonoSixth | Self::MonoSeventh | Self::MonoEighth =>
+                index == self.representative_index(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod mode_tests {
+    use super::super::Arc;
+    use super::{Patch, Synth, SynthMode, VoiceGroup};
+    use crate::synth::data::{
+        patches::{BoxedPatch, BoxedPatches},
+        waveforms::{BoxedWaveform, BoxedWaveforms},
+    };
+    use crate::synth::noise::NoiseKind;
+
+    #[test]
+    fn quad_envelopes_split_shared_routes_without_losing_held_notes_or_patch_values() {
+        let mut patch: Patch = serde_json::from_slice(include_bytes!(
+            "../../examples/soundbank/synth/patches/original/bass.json"
+        )).unwrap();
+        patch.synth_config.mode = SynthMode::QuadPoly;
+        patch.fm_config.enabled = false;
+        patch.routering_config.voices_to_envelop.fill(0);
+        patch.envelops[0].attack_time = 0;
+        patch.envelops[0].decay_time = 0;
+        patch.envelops[0].sustain_level = 100;
+        patch.envelops[0].release_time = 1;
+        let mut patches = BoxedPatches::new();
+        patches.add(BoxedPatch::new(patch));
+        let mut waveforms = BoxedWaveforms::new();
+        waveforms.add(BoxedWaveform::new(include_bytes!(
+            "../../examples/soundbank/synth/waveforms/src/000_sample.raw"
+        )));
+        let mut synth = Synth::new(44_100, 0, Arc::new(patches), Arc::new(waveforms));
+        synth.note_on(60, 127);
+        synth.note_on(64, 127);
+        for _ in 0..4 {
+            for envelope in &mut synth.envelops {
+                envelope.clock_fixed();
+            }
+        }
+
+        synth.control().change_group_envelopes(VoiceGroup::First, Some(250), None, Some(75), None);
+        synth.control().change_group_envelopes(VoiceGroup::Second, None, Some(300), None, Some(25));
+        let saved = synth.control().get_current_patch();
+        assert_eq!(saved.routering_config.voices_to_envelop, [0, 1, 2, 3, 4, 5, 6, 7]);
+        for i in 0..8 {
+            let env = saved.envelops[i];
+            assert_eq!(env.attack_time, if i % 2 == 0 { 250 } else { 0 });
+            assert_eq!(env.decay_time, if i % 2 == 0 { 0 } else { 300 });
+            assert_eq!(env.sustain_level, if i % 2 == 0 { 75 } else { 100 });
+            assert_eq!(env.release_time, if i % 2 == 0 { 1 } else { 25 });
+        }
+        synth.note_off(60);
+        for _ in 0..1_200 {
+            for envelope in &mut synth.envelops {
+                envelope.clock_fixed();
+            }
+        }
+        assert_eq!(synth.envelops[0].clock_fixed(), 0);
+        assert_eq!(synth.envelops[1].clock_fixed(), 0);
+        assert!(synth.envelops[2].clock_fixed() > 0);
+        assert!(synth.envelops[3].clock_fixed() > 0);
+        synth.note_off(64);
+        for _ in 0..1_200 {
+            for envelope in &mut synth.envelops {
+                envelope.clock_fixed();
+            }
+        }
+        for env in &mut synth.envelops {
+            assert_eq!(env.clock_fixed(), 0);
+        }
+
+        let mut buffer = [0; 512];
+        let bytes = postcard::to_slice(&saved, &mut buffer).unwrap();
+        let restored: Patch = postcard::from_bytes(bytes).unwrap();
+        assert!(synth.control().replace_stored_patch(0, restored));
+        synth.load_patch(0);
+        let loaded = synth.control().get_current_patch();
+        for i in 0..8 {
+            assert_eq!(loaded.envelops[i].attack_time, saved.envelops[i].attack_time);
+            assert_eq!(loaded.envelops[i].decay_time, saved.envelops[i].decay_time);
+            assert_eq!(loaded.envelops[i].sustain_level, saved.envelops[i].sustain_level);
+            assert_eq!(loaded.envelops[i].release_time, saved.envelops[i].release_time);
+        }
+        assert_eq!(loaded.routering_config.voices_to_envelop, saved.routering_config.voices_to_envelop);
+    }
+
+    #[test]
+    fn quad_voice_groups_edit_independently_and_survive_patch_reload() {
+        let mut patch: Patch = serde_json::from_slice(include_bytes!(
+            "../../examples/soundbank/synth/patches/original/bass.json"
+        ))
+        .unwrap();
+        patch.synth_config.mode = SynthMode::QuadPoly;
+        patch.fm_config.enabled = false;
+        for voice in &mut patch.voices {
+            voice.soundbank_index = 0;
+            voice.noise = NoiseKind::None;
+            voice.glide = false;
+            voice.glide_rate = 0;
+        }
+        patch.mixer_config.gain_voices.fill(50);
+        let mut patches = BoxedPatches::new();
+        patches.add(BoxedPatch::new(patch));
+        let mut waveforms = BoxedWaveforms::new();
+        for _ in 0..2 {
+            waveforms.add(BoxedWaveform::new(include_bytes!(
+                "../../examples/soundbank/synth/waveforms/src/000_sample.raw"
+            )));
+        }
+        let mut synth = Synth::new(44_100, 0, Arc::new(patches), Arc::new(waveforms));
+
+        synth.control().change_voices(VoiceGroup::First, 1);
+        synth.control().change_voices_noise(VoiceGroup::First, NoiseKind::White);
+        synth.control().set_voices_glide_enabled(VoiceGroup::First, true);
+        synth.control().set_voices_glide_time(VoiceGroup::First, 21);
+        synth.control().change_voices_volume(VoiceGroup::First, 30);
+        let first = synth.control().get_current_patch();
+        for i in 0..8 {
+            assert_eq!(
+                first.voices[i].soundbank_index,
+                if i % 2 == 0 { 1 } else { 0 }
+            );
+            assert_eq!(
+                first.voices[i].noise,
+                if i % 2 == 0 { NoiseKind::White } else { NoiseKind::None }
+            );
+            assert_eq!(first.voices[i].glide, i % 2 == 0);
+            assert_eq!(first.voices[i].glide_rate, if i % 2 == 0 { 21 } else { 0 });
+            assert_eq!(
+                first.mixer_config.gain_voices[i],
+                if i % 2 == 0 { 30 } else { 50 }
+            );
+        }
+
+        synth.control().change_voices(VoiceGroup::Second, 1);
+        synth.control().change_voices_noise(VoiceGroup::Second, NoiseKind::Pink);
+        synth.control().set_voices_glide_enabled(VoiceGroup::Second, true);
+        synth.control().set_voices_glide_time(VoiceGroup::Second, 42);
+        synth.control().change_voices_volume(VoiceGroup::Second, 70);
+        let saved = synth.control().get_current_patch();
+        let mut buffer = [0; 512];
+        let encoded = postcard::to_slice(&saved, &mut buffer).unwrap();
+        let restored: Patch = postcard::from_bytes(encoded).unwrap();
+        assert!(synth.control().replace_stored_patch(0, restored));
+        synth.control().change_all_voices_noise(NoiseKind::Brown);
+        synth.load_patch(0);
+        let restored = synth.control().get_current_patch();
+        for i in 0..8 {
+            assert_eq!(restored.voices[i].soundbank_index, 1);
+            assert_eq!(
+                restored.voices[i].noise,
+                if i % 2 == 0 { NoiseKind::White } else { NoiseKind::Pink }
+            );
+            assert!(restored.voices[i].glide);
+            assert_eq!(restored.voices[i].glide_rate, if i % 2 == 0 { 21 } else { 42 });
+            assert_eq!(
+                restored.mixer_config.gain_voices[i],
+                if i % 2 == 0 { 30 } else { 70 }
+            );
+        }
+        for note in 60..64 {
+            synth.note_on(note, 127);
+        }
+        assert_eq!(synth.voice_velocities.iter().filter(|v| **v != 0).count(), 8);
+
+        synth.control().set_voices_glide_enabled(VoiceGroup::Second, false);
+        let changed = synth.control().get_current_patch();
+        for i in 0..8 {
+            assert_eq!(changed.voices[i].glide, i % 2 == 0);
+        }
+
+        synth.control().change_all_voices_noise(NoiseKind::Brown);
+        synth.control().change_all_voices_volume(40);
+        let all = synth.control().get_current_patch();
+        for i in 0..8 {
+            assert_eq!(all.voices[i].noise, NoiseKind::Brown);
+            assert_eq!(all.mixer_config.gain_voices[i], 40);
+        }
+
+        let mut fm_patch = all;
+        fm_patch.fm_config.enabled = true;
+        assert!(synth.control().replace_stored_patch(0, fm_patch));
+        synth.load_patch(0);
+        let before = synth.control().get_current_patch();
+        synth.control().change_all_voices_noise(NoiseKind::White);
+        synth.control().set_glide_enabled(true);
+        synth.control().change_all_voices_volume(20);
+        let fm = synth.control().get_current_patch();
+        for i in 0..8 {
+            if i % 2 == 0 {
+                assert_eq!(fm.voices[i].noise, NoiseKind::White);
+                assert!(fm.voices[i].glide);
+            } else {
+                assert_eq!(fm.voices[i].noise, before.voices[i].noise);
+                assert_eq!(fm.voices[i].glide, before.voices[i].glide);
+            }
+            assert_eq!(fm.mixer_config.gain_voices[i], 20);
+        }
+    }
+
+    #[test]
+    fn bipoly_groups_edit_both_notes_independently_and_survive_reload() {
+        let mut patch: Patch = serde_json::from_slice(include_bytes!(
+            "../../examples/soundbank/synth/patches/original/bass.json"
+        )).unwrap();
+        patch.synth_config.mode = SynthMode::BiPoly;
+        patch.fm_config.enabled = false;
+        patch.routering_config.voices_to_envelop.fill(0);
+        for voice in &mut patch.voices {
+            voice.soundbank_index = 0;
+            voice.glide = false;
+            voice.glide_rate = 0;
+            voice.noise = NoiseKind::None;
+            voice.detune = 0;
+            voice.freq_detune = 0;
+        }
+        for envelope in &mut patch.envelops {
+            envelope.attack_time = 0;
+            envelope.decay_time = 0;
+            envelope.sustain_level = 100;
+            envelope.release_time = 1;
+        }
+        let mut patches = BoxedPatches::new();
+        patches.add(BoxedPatch::new(patch));
+        let mut waveforms = BoxedWaveforms::new();
+        for _ in 0..2 {
+            waveforms.add(BoxedWaveform::new(include_bytes!(
+                "../../examples/soundbank/synth/waveforms/src/000_sample.raw"
+            )));
+        }
+        let mut synth = Synth::new(44_100, 0, Arc::new(patches), Arc::new(waveforms));
+        let groups = [
+            VoiceGroup::BiFirst,
+            VoiceGroup::BiSecond,
+            VoiceGroup::BiThird,
+            VoiceGroup::BiFourth,
+        ];
+        let noises = [NoiseKind::None, NoiseKind::White, NoiseKind::Pink, NoiseKind::Brown];
+        for (index, group) in groups.into_iter().enumerate() {
+            synth.control().change_voices(group, (index % 2) as u8);
+            synth.control().change_voices_noise(group, noises[index]);
+            synth.control().set_voices_glide_enabled(group, index % 2 != 0);
+            synth.control().set_voices_glide_time(group, 10 + index as u8);
+            synth.control().change_voices_volume(group, 30 + index as u8);
+            synth.control().set_voices_detune(group, index as i8);
+            synth.control().set_voices_freq_detune(group, -(index as i8));
+        }
+        synth.note_on(60, 127);
+        synth.note_on(64, 127);
+        assert_eq!(&synth.active_note[..2], &[60, 64]);
+        assert!(synth.voice_velocities.iter().all(|velocity| *velocity != 0));
+        for i in 0..8 {
+            let note = if i < 4 { 60 } else { 64 };
+            let layer = i % 4;
+            let expected = i32::from(super::super::MIDI2FREQ[note + layer]) - layer as i32 * 5;
+            assert_eq!(synth.voices[i].test_target_frequency(), expected as u16);
+        }
+        let before: [u16; 8] =
+            core::array::from_fn(|i| synth.voices[i].test_target_frequency());
+        synth.control().set_voices_detune(VoiceGroup::BiThird, 9);
+        for i in 0..8 {
+            if i % 4 == 2 {
+                assert_ne!(synth.voices[i].test_target_frequency(), before[i]);
+            } else {
+                assert_eq!(synth.voices[i].test_target_frequency(), before[i]);
+            }
+        }
+        synth.control().set_voices_detune(VoiceGroup::BiThird, 2);
+        for _ in 0..4 {
+            for envelope in &mut synth.envelops {
+                envelope.clock_fixed();
+            }
+        }
+        for (index, group) in groups.into_iter().enumerate() {
+            synth.control().change_group_envelopes(
+                group, Some(100 + index as u16), None, Some(70 + index as i16), None,
+            );
+        }
+        let saved = synth.control().get_current_patch();
+        assert_eq!(saved.routering_config.voices_to_envelop, [0, 1, 2, 3, 4, 5, 6, 7]);
+        for i in 0..8 {
+            let layer = i % 4;
+            assert_eq!(saved.voices[i].soundbank_index, (layer % 2) as u8);
+            assert_eq!(saved.voices[i].noise, noises[layer]);
+            assert_eq!(saved.voices[i].glide, layer % 2 != 0);
+            assert_eq!(saved.voices[i].glide_rate, 10 + layer as u8);
+            assert_eq!(saved.voices[i].detune, layer as i8);
+            assert_eq!(saved.voices[i].freq_detune, -(layer as i8));
+            assert_eq!(saved.mixer_config.gain_voices[i], 30 + layer as u8);
+            assert_eq!(saved.envelops[i].attack_time, 100 + layer as u16);
+            assert_eq!(saved.envelops[i].sustain_level, 70 + layer as i16);
+        }
+        synth.note_off(60);
+        for _ in 0..1_200 {
+            for envelope in &mut synth.envelops {
+                envelope.clock_fixed();
+            }
+        }
+        for i in 0..4 {
+            assert_eq!(synth.envelops[i].clock_fixed(), 0);
+            assert!(synth.envelops[i + 4].clock_fixed() > 0);
+        }
+        synth.note_off(64);
+        let mut buffer = [0; 512];
+        let bytes = postcard::to_slice(&saved, &mut buffer).unwrap();
+        let restored: Patch = postcard::from_bytes(bytes).unwrap();
+        assert!(synth.control().replace_stored_patch(0, restored));
+        synth.load_patch(0);
+        let loaded = synth.control().get_current_patch();
+        for i in 0..8 {
+            assert_eq!(loaded.voices[i].soundbank_index, saved.voices[i].soundbank_index);
+            assert_eq!(loaded.voices[i].noise, saved.voices[i].noise);
+            assert_eq!(loaded.voices[i].glide, saved.voices[i].glide);
+            assert_eq!(loaded.voices[i].glide_rate, saved.voices[i].glide_rate);
+            assert_eq!(loaded.voices[i].detune, saved.voices[i].detune);
+            assert_eq!(loaded.voices[i].freq_detune, saved.voices[i].freq_detune);
+            assert_eq!(loaded.mixer_config.gain_voices[i], saved.mixer_config.gain_voices[i]);
+            assert_eq!(loaded.envelops[i].attack_time, saved.envelops[i].attack_time);
+            assert_eq!(loaded.envelops[i].sustain_level, saved.envelops[i].sustain_level);
+        }
+    }
+
+    #[test]
+    fn mono_layers_edit_one_oscillator_and_envelope_at_a_time() {
+        let mut patch: Patch = serde_json::from_slice(include_bytes!(
+            "../../examples/soundbank/synth/patches/original/bass.json"
+        )).unwrap();
+        patch.synth_config.mode = SynthMode::Mono;
+        patch.fm_config.enabled = false;
+        patch.routering_config.voices_to_envelop.fill(0);
+        for voice in &mut patch.voices {
+            voice.soundbank_index = 0;
+            voice.glide = false;
+            voice.detune = 0;
+            voice.freq_detune = 0;
+        }
+        for envelope in &mut patch.envelops {
+            envelope.attack_time = 0;
+            envelope.decay_time = 0;
+            envelope.sustain_level = 100;
+            envelope.release_time = 1;
+        }
+        let mut patches = BoxedPatches::new();
+        patches.add(BoxedPatch::new(patch));
+        let mut waveforms = BoxedWaveforms::new();
+        for _ in 0..2 {
+            waveforms.add(BoxedWaveform::new(include_bytes!(
+                "../../examples/soundbank/synth/waveforms/src/000_sample.raw"
+            )));
+        }
+        let mut synth = Synth::new(44_100, 0, Arc::new(patches), Arc::new(waveforms));
+        synth.note_on(60, 127);
+        assert_eq!(synth.active_note[0], 60);
+        assert!(synth.voice_velocities.iter().all(|velocity| *velocity != 0));
+        for _ in 0..4 {
+            for envelope in &mut synth.envelops {
+                envelope.clock_fixed();
+            }
+        }
+        let groups = [
+            VoiceGroup::MonoFirst, VoiceGroup::MonoSecond, VoiceGroup::MonoThird,
+            VoiceGroup::MonoFourth, VoiceGroup::MonoFifth, VoiceGroup::MonoSixth,
+            VoiceGroup::MonoSeventh, VoiceGroup::MonoEighth,
+        ];
+        let noises = [NoiseKind::None, NoiseKind::White, NoiseKind::Pink, NoiseKind::Brown];
+        for (index, group) in groups.into_iter().enumerate() {
+            let before: [u16; 8] =
+                core::array::from_fn(|i| synth.voices[i].test_target_frequency());
+            synth.control().set_voices_detune(group, index as i8 + 1);
+            for (i, frequency) in before.into_iter().enumerate() {
+                if i == index {
+                    assert_ne!(synth.voices[i].test_target_frequency(), frequency);
+                } else {
+                    assert_eq!(synth.voices[i].test_target_frequency(), frequency);
+                }
+            }
+            synth.control().set_voices_freq_detune(group, -(index as i8));
+            synth.control().change_voices(group, (index % 2) as u8);
+            synth.control().change_voices_noise(group, noises[index % 4]);
+            synth.control().set_voices_glide_enabled(group, index % 2 != 0);
+            synth.control().set_voices_glide_time(group, 10 + index as u8);
+            synth.control().change_voices_volume(group, 30 + index as u8);
+            synth.control().change_group_envelopes(
+                group, Some(100 + index as u16), None, Some(70 + index as i16), None,
+            );
+        }
+        let saved = synth.control().get_current_patch();
+        assert_eq!(saved.routering_config.voices_to_envelop, [0, 1, 2, 3, 4, 5, 6, 7]);
+        for i in 0..8 {
+            assert_eq!(saved.voices[i].soundbank_index, (i % 2) as u8);
+            assert_eq!(saved.voices[i].noise, noises[i % 4]);
+            assert_eq!(saved.voices[i].glide, i % 2 != 0);
+            assert_eq!(saved.voices[i].glide_rate, 10 + i as u8);
+            assert_eq!(saved.voices[i].detune, i as i8 + 1);
+            assert_eq!(saved.voices[i].freq_detune, -(i as i8));
+            assert_eq!(saved.mixer_config.gain_voices[i], 30 + i as u8);
+            assert_eq!(saved.envelops[i].attack_time, 100 + i as u16);
+            assert_eq!(saved.envelops[i].sustain_level, 70 + i as i16);
+            assert!(synth.envelops[i].clock_fixed() > 0);
+        }
+        synth.note_off(60);
+        for _ in 0..1_200 {
+            for envelope in &mut synth.envelops {
+                envelope.clock_fixed();
+            }
+        }
+        assert!(synth.envelops.iter_mut().all(|envelope| envelope.clock_fixed() == 0));
+        let mut buffer = [0; 512];
+        let bytes = postcard::to_slice(&saved, &mut buffer).unwrap();
+        let restored: Patch = postcard::from_bytes(bytes).unwrap();
+        assert!(synth.control().replace_stored_patch(0, restored));
+        synth.load_patch(0);
+        let loaded = synth.control().get_current_patch();
+        for i in 0..8 {
+            assert_eq!(loaded.voices[i].soundbank_index, saved.voices[i].soundbank_index);
+            assert_eq!(loaded.voices[i].noise, saved.voices[i].noise);
+            assert_eq!(loaded.voices[i].glide, saved.voices[i].glide);
+            assert_eq!(loaded.voices[i].glide_rate, saved.voices[i].glide_rate);
+            assert_eq!(loaded.voices[i].detune, saved.voices[i].detune);
+            assert_eq!(loaded.voices[i].freq_detune, saved.voices[i].freq_detune);
+            assert_eq!(loaded.mixer_config.gain_voices[i], saved.mixer_config.gain_voices[i]);
+            assert_eq!(loaded.envelops[i].attack_time, saved.envelops[i].attack_time);
+            assert_eq!(loaded.envelops[i].sustain_level, saved.envelops[i].sustain_level);
+        }
+    }
+
+    #[test]
+    fn changing_mode_clears_notes_and_saved_patch_preserves_all_modes() {
+        let mut patch: Patch = serde_json::from_slice(include_bytes!(
+            "../../examples/soundbank/synth/patches/original/bass.json"
+        ))
+        .unwrap();
+        patch.synth_config.mode = SynthMode::BiPoly;
+        patch.fm_config.enabled = false;
+        let mut patches = BoxedPatches::new();
+        patches.add(BoxedPatch::new(patch));
+        let mut waveforms = BoxedWaveforms::new();
+        waveforms.add(BoxedWaveform::new(include_bytes!(
+            "../../examples/soundbank/synth/waveforms/src/000_sample.raw"
+        )));
+        let mut synth = Synth::new(44_100, 0, Arc::new(patches), Arc::new(waveforms));
+        assert_eq!(synth.control().get_current_patch().synth_config.mode, SynthMode::BiPoly);
+
+        for mode in [SynthMode::Mono, SynthMode::BiPoly, SynthMode::QuadPoly, SynthMode::OctoPoly] {
+            synth.note_on(60, 127);
+            synth.control().set_mode(mode);
+            assert_eq!(synth.active_note, [0; 8]);
+            assert_eq!(synth.voice_velocities, [0; 8]);
+
+            synth.note_on(60, 127);
+            assert_eq!(
+                synth.voice_velocities.iter().filter(|velocity| **velocity != 0).count(),
+                mode.voices_per_note()
+            );
+            synth.control().set_mode(mode);
+            assert_eq!(synth.active_note[0], 60);
+            for note in 61..69 {
+                synth.note_on(note, 127);
+            }
+            assert_eq!(
+                synth.active_note.iter().filter(|note| **note != 0).count(),
+                mode.max_active_notes()
+            );
+            synth.all_note_off();
+
+            let saved = synth.control().get_current_patch();
+            let mut buffer = [0; 512];
+            let encoded = postcard::to_slice(&saved, &mut buffer).unwrap();
+            let restored: Patch = postcard::from_bytes(encoded).unwrap();
+            assert_eq!(restored.synth_config.mode, mode);
+            assert!(synth.control().replace_stored_patch(0, restored));
+            let other = if mode == SynthMode::Mono { SynthMode::OctoPoly } else { SynthMode::Mono };
+            synth.control().set_mode(other);
+            synth.load_patch(0);
+            assert_eq!(synth.control().get_current_patch().synth_config.mode, mode);
+        }
+
+        let mut fm_patch = synth.control().get_current_patch();
+        fm_patch.fm_config.enabled = true;
+        assert!(synth.control().replace_stored_patch(0, fm_patch));
+        synth.load_patch(0);
+        for mode in [SynthMode::Mono, SynthMode::BiPoly, SynthMode::QuadPoly, SynthMode::OctoPoly] {
+            synth.control().set_mode(mode);
+            for note in 60..68 {
+                synth.note_on(note, 127);
+            }
+            assert_eq!(
+                synth.active_note.iter().filter(|note| **note != 0).count(),
+                mode.max_active_notes().min(4)
+            );
+            synth.all_note_off();
+        }
+    }
+}
 
 /// A live-control interface borrowing a synthesizer mutably.
 ///
@@ -67,10 +628,18 @@ impl<'a> SynthControl<'a> {
             delay_config: self.synth.delay.config,
             routering_config: self.synth.router.config,
             synth_config: SynthConfiguration {
-                mode: super::patch::SynthMode::OctoPoly,
+                mode: self.synth.mode,
             },
             flanger_config: self.synth.flanger.config,
             fm_config: self.synth.fm_config,
+        }
+    }
+
+    /// Changes voice allocation, stopping any active notes when the mode changes.
+    pub fn set_mode(&mut self, mode: SynthMode) {
+        if self.synth.mode != mode {
+            self.synth.all_note_off();
+            self.synth.mode = mode;
         }
     }
 
@@ -84,8 +653,13 @@ impl<'a> SynthControl<'a> {
     }
 
     pub fn change_all_voices(&mut self, voice_id: u8) {
+        self.change_voices(VoiceGroup::All, voice_id);
+    }
+
+    /// Change the waveform of the selected oscillator group.
+    pub fn change_voices(&mut self, group: VoiceGroup, voice_id: u8) {
         for i in 0..AMOUNT_OF_VOICES {
-            if self.synth.fm_config.enabled && i % 2 == 1 {
+            if !group.contains(i) || (self.synth.fm_config.enabled && i % 2 == 1) {
                 continue;
             }
             let mut config = self.synth.voices[i].config;
@@ -95,14 +669,40 @@ impl<'a> SynthControl<'a> {
     }
 
     pub fn change_all_voices_noise(&mut self, noise: NoiseKind) {
+        self.change_voices_noise(VoiceGroup::All, noise);
+    }
+
+    /// Change the noise source of the selected oscillator group.
+    pub fn change_voices_noise(&mut self, group: VoiceGroup, noise: NoiseKind) {
         for i in 0..AMOUNT_OF_VOICES {
-            if self.synth.fm_config.enabled && i % 2 == 1 {
+            if !group.contains(i) || (self.synth.fm_config.enabled && i % 2 == 1) {
                 continue;
             }
+
             let mut config = self.synth.voices[i].config;
             config.noise = noise;
             self.synth.voices[i].reload(config);
         }
+    }
+
+    /// Set semitone detuning for the selected oscillator group.
+    pub fn set_voices_detune(&mut self, group: VoiceGroup, detune: i8) {
+        for i in 0..AMOUNT_OF_VOICES {
+            if group.contains(i) && !(self.synth.fm_config.enabled && i % 2 == 1) {
+                self.synth.voices[i].config.detune = detune;
+            }
+        }
+        self.synth.retune_active_voices(group);
+    }
+
+    /// Set frequency detuning in hertz for the selected oscillator group.
+    pub fn set_voices_freq_detune(&mut self, group: VoiceGroup, detune: i8) {
+        for i in 0..AMOUNT_OF_VOICES {
+            if group.contains(i) && !(self.synth.fm_config.enabled && i % 2 == 1) {
+                self.synth.voices[i].config.freq_detune = detune;
+            }
+        }
+        self.synth.retune_active_voices(group);
     }
 
     pub fn change_lfo(&mut self, id: u8, waveform: u8, timing: u16) {
@@ -114,9 +714,16 @@ impl<'a> SynthControl<'a> {
     }
 
     pub fn change_all_voices_volume(&mut self, volume: u8) {
+        self.change_voices_volume(VoiceGroup::All, volume);
+    }
+
+    /// Change the mixer gain of the selected oscillator group.
+    pub fn change_voices_volume(&mut self, group: VoiceGroup, volume: u8) {
         let mut config = self.synth.mixer.config;
         for i in 0..AMOUNT_OF_VOICES {
-            config.gain_voices[i] = volume;
+            if group.contains(i) {
+                config.gain_voices[i] = volume;
+            }
         }
         self.synth.mixer.reload(config);
     }
@@ -165,8 +772,60 @@ impl<'a> SynthControl<'a> {
             routing.voices_to_envelop[i] = i as u8;
         }
         self.synth.router.reload(routing);
+        self.update_envelopes(VoiceGroup::All, attack, decay, sustain, release);
+    }
 
+    /// Edit one oscillator group's envelopes, preserving the other group's settings.
+    ///
+    /// Shared envelope routes are split into per-oscillator routes, retaining their
+    /// current configuration and phase. Intended for non-FM voice groups.
+    pub fn change_group_envelopes(
+        &mut self,
+        group: VoiceGroup,
+        attack: Option<u16>,
+        decay: Option<u16>,
+        sustain: Option<i16>,
+        release: Option<u16>,
+    ) {
+        if group == VoiceGroup::All {
+            self.change_all_envelopes(attack, decay, sustain, release);
+            return;
+        }
+        let mut routing = self.synth.router.config;
+        if routing
+            .voices_to_envelop
+            .iter()
+            .enumerate()
+            .any(|(i, route)| usize::from(*route) != i)
+        {
+            let voices_per_note = self.synth.voices_per_note();
+            let mut envelopes = core::array::from_fn(|i| {
+                self.synth.envelops[usize::from(routing.voices_to_envelop[i])]
+            });
+            for (i, envelope) in envelopes.iter_mut().enumerate() {
+                if self.synth.active_note[i / voices_per_note] == 0 {
+                    envelope.close_gate();
+                }
+                routing.voices_to_envelop[i] = i as u8;
+            }
+            self.synth.envelops = envelopes;
+            self.synth.router.reload(routing);
+        }
+        self.update_envelopes(group, attack, decay, sustain, release);
+    }
+
+    fn update_envelopes(
+        &mut self,
+        group: VoiceGroup,
+        attack: Option<u16>,
+        decay: Option<u16>,
+        sustain: Option<i16>,
+        release: Option<u16>,
+    ) {
         for i in 0..AMOUNT_OF_VOICES {
+            if !group.contains(i) {
+                continue;
+            }
             let mut config = self.synth.envelops[i].configuration;
 
             if let Some(val) = attack {
@@ -477,29 +1136,19 @@ impl<'a> SynthControl<'a> {
         };
 
         let voices_per_note = self.synth.voices_per_note();
-        let max_active_notes = self.synth.max_active_notes();
-        for (note_index, &note) in self
-            .synth
-            .active_note
-            .iter()
-            .take(max_active_notes)
-            .enumerate()
-        {
+        for note_index in 0..self.synth.max_active_notes() {
+            let note = self.synth.active_note[note_index];
             if note == 0 {
                 continue;
             }
-            for pair_offset in (0..voices_per_note).step_by(2) {
-                let carrier_index = note_index * voices_per_note + pair_offset;
-                let modulator_index = carrier_index + 1;
-                let freq = MIDI2FREQ
-                    [(note as i8 + self.synth.voices[carrier_index].config.detune) as usize];
-                let tuned_frequency = (freq as i32
-                    + self.synth.voices[carrier_index].config.freq_detune as i32)
-                    .clamp(0, u16::MAX as i32) as u16;
-                let modulator_frequency = (tuned_frequency as u32
-                    * self.synth.fm_config.modulator_ratio.max(1) as u32)
-                    .min(u16::MAX as u32) as u16;
-                self.synth.voices[modulator_index].change_freq(modulator_frequency);
+            for offset in (0..voices_per_note).step_by(2) {
+                let carrier = note_index * voices_per_note + offset;
+                if let Some(frequency) = self.synth.tuned_frequency(carrier, note) {
+                    let modulator_frequency = (u32::from(frequency)
+                        * u32::from(self.synth.fm_config.modulator_ratio.max(1)))
+                        .min(u32::from(u16::MAX)) as u16;
+                    self.synth.voices[carrier + 1].change_freq(modulator_frequency);
+                }
             }
         }
     }
@@ -517,8 +1166,13 @@ impl<'a> SynthControl<'a> {
     }
 
     pub fn set_glide_enabled(&mut self, enabled: bool) {
+        self.set_voices_glide_enabled(VoiceGroup::All, enabled);
+    }
+
+    /// Enable or disable glide for the selected oscillator group.
+    pub fn set_voices_glide_enabled(&mut self, group: VoiceGroup, enabled: bool) {
         for i in 0..AMOUNT_OF_VOICES {
-            if self.synth.fm_config.enabled && i % 2 == 1 {
+            if !group.contains(i) || (self.synth.fm_config.enabled && i % 2 == 1) {
                 continue;
             }
             let mut config = self.synth.voices[i].config;
@@ -529,12 +1183,17 @@ impl<'a> SynthControl<'a> {
     }
 
     pub fn set_glide_time(&mut self, time: u8) {
+        self.set_voices_glide_time(VoiceGroup::All, time);
+    }
+
+    /// Set the glide time for the selected oscillator group; zero leaves it unchanged.
+    pub fn set_voices_glide_time(&mut self, group: VoiceGroup, time: u8) {
         if time == 0 {
             return;
         }
 
         for i in 0..AMOUNT_OF_VOICES {
-            if self.synth.fm_config.enabled && i % 2 == 1 {
+            if !group.contains(i) || (self.synth.fm_config.enabled && i % 2 == 1) {
                 continue;
             }
             let mut config = self.synth.voices[i].config;

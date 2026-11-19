@@ -14,7 +14,7 @@ extern crate alloc;
 use alloc::sync::Arc;
 
 const PHASE_SCALE: u64 = 1 << 32;
-const FREQUENCY_SCALE: u16 = 5;
+pub(super) const FREQUENCY_SCALE: u16 = 5;
 
 fn effective_noise_kind(config: WaveformOscillatorConfig) -> NoiseKind {
     match config.noise {
@@ -313,9 +313,6 @@ impl WaveformOscillator {
 
     /// Change frequency in fifths of a hertz, with optional glide.
     pub fn change_freq(&mut self, frequency: u16) {
-        let frequency = (frequency as i32
-            + self.config.freq_detune as i32 * (FREQUENCY_SCALE as i32 - 1))
-            as u16;
         if self.current_freq != frequency {
             self.target_freq = frequency;
 
@@ -333,6 +330,19 @@ impl WaveformOscillator {
             self.original_freq = frequency;
             self.freq_changed = true;
         }
+    }
+
+    pub(super) fn set_frequency_immediate(&mut self, frequency: u16) {
+        self.current_freq = frequency;
+        self.target_freq = frequency;
+        self.original_freq = frequency;
+        self.freq_changed = false;
+        self.phase_increment = Self::phase_increment(self.sample_rate, frequency);
+    }
+
+    #[cfg(test)]
+    pub(super) fn test_target_frequency(&self) -> u16 {
+        self.target_freq
     }
 }
 

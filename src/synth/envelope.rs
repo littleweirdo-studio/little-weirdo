@@ -15,7 +15,7 @@ fn level_percentage(level: u32) -> u32 {
 }
 
 /// Represents the different states an envelope can be in
-#[derive(PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub enum EnvelopeState {
     /// No active signal, idle state
     Idle,
@@ -43,6 +43,7 @@ pub struct EnvelopConfiguration {
 }
 
 /// Envelope generator implementation
+#[derive(Clone, Copy)]
 pub struct EnvelopeGenerator {
     // Configuration
     /// The envelope configuration settings

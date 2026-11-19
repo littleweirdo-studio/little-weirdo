@@ -41,6 +41,7 @@ pub struct Synth {
     voices: [waveform_oscillator::WaveformOscillator; AMOUNT_OF_VOICES],
     /// Per-voice velocity tracking to prevent release cutoffs
     voice_velocities: [u8; AMOUNT_OF_VOICES],
+    voice_pitch_valid: [bool; AMOUNT_OF_VOICES],
 
     fm_config: FmConfiguration,
     /// Array of envelope generators for shaping sound
@@ -118,6 +119,7 @@ impl Synth {
             router: Router::new(patch.routering_config),
             active_note: [0; AMOUNT_OF_VOICES],
             voice_velocities: [0; AMOUNT_OF_VOICES],
+            voice_pitch_valid: [true; AMOUNT_OF_VOICES],
             mode: patch.synth_config.mode,
             patches,
             waveform_count: waveforms.len(),
@@ -259,6 +261,8 @@ impl Synth {
 
         //mix
         self.mixer.reload(patch.mixer_config);
+        self.voice_pitch_valid.fill(true);
+        self.retune_active_voices(control::VoiceGroup::All);
     }
 
     pub fn all_note_off(&mut self) {
@@ -340,6 +344,9 @@ impl Synth {
             );
             // Use per-voice velocity instead of global self.velocity
             *voice_output = math::percentage(*voice_output, self.voice_velocities[i] as i16);
+            if !self.voice_pitch_valid[i] {
+                *voice_output = 0;
+            }
             *voice_output = self
                 .mixer
                 .apply_voice_gain(*voice_output, self.mixer.config.gain_voices[i]);
@@ -354,7 +361,10 @@ impl Synth {
                 self.router.config.lfo_to_freq_amount,
             );
         }
-        if self.router.config.lfo_to_filter != -1 && self.router.config.lfo_to_filter < 4 {
+        if self.filter.config.enabled
+            && self.router.config.lfo_to_filter != -1
+            && self.router.config.lfo_to_filter < 4
+        {
             let lfo_filter = 1_000
                 + math::percentage(
                     10_000,
@@ -422,17 +432,7 @@ impl Synth {
                     self.voice_velocities[carrier_index] = norm_velocity;
                     self.voice_velocities[modulator_index] = 0; // Modulators don't carry amplitude
 
-                    let freq =
-                        MIDI2FREQ[(note as i8 + self.voices[carrier_index].config.detune) as usize];
-                    let tuned_frequency = (freq as i32
-                        + self.voices[carrier_index].config.freq_detune as i32)
-                        .clamp(0, u16::MAX as i32) as u16;
-                    self.voices[carrier_index].change_freq(tuned_frequency);
-
-                    let modulator_frequency = (tuned_frequency as u32
-                        * self.fm_config.modulator_ratio.max(1) as u32)
-                        .min(u16::MAX as u32) as u16;
-                    self.voices[modulator_index].change_freq(modulator_frequency);
+                    self.tune_voice(carrier_index, note, false);
 
                     self.envelops[carrier_index].open_gate();
                 }
@@ -443,12 +443,59 @@ impl Synth {
 
                     self.voice_velocities[voice_index] = norm_velocity;
 
-                    let freq: u16 =
-                        MIDI2FREQ[(note as i8 + self.voices[voice_index].config.detune) as usize];
-                    self.voices[voice_index].change_freq(
-                        (freq as i16 + self.voices[voice_index].config.freq_detune as i16) as u16,
-                    );
+                    self.tune_voice(voice_index, note, false);
                     self.envelops[env_index].open_gate();
+                }
+            }
+        }
+    }
+
+    fn tuned_frequency(&self, voice_index: usize, note: u8) -> Option<u16> {
+        let config = self.voices[voice_index].config;
+        let index = i16::from(note) + i16::from(config.detune);
+        let index = usize::try_from(index).ok()?;
+        let base = i32::from(*MIDI2FREQ.get(index)?);
+        let frequency =
+            base + i32::from(config.freq_detune) * i32::from(waveform_oscillator::FREQUENCY_SCALE);
+        u16::try_from(frequency)
+            .ok()
+            .filter(|frequency| *frequency != 0)
+    }
+
+    fn tune_voice(&mut self, voice_index: usize, note: u8, immediate: bool) {
+        let Some(frequency) = self.tuned_frequency(voice_index, note) else {
+            self.voice_pitch_valid[voice_index] = false;
+            return;
+        };
+        self.voice_pitch_valid[voice_index] = true;
+        if immediate {
+            self.voices[voice_index].set_frequency_immediate(frequency);
+        } else {
+            self.voices[voice_index].change_freq(frequency);
+        }
+        if self.fm_config.enabled {
+            let modulator_frequency = (u32::from(frequency)
+                * u32::from(self.fm_config.modulator_ratio.max(1)))
+                .min(u32::from(u16::MAX)) as u16;
+            if immediate {
+                self.voices[voice_index + 1].set_frequency_immediate(modulator_frequency);
+            } else {
+                self.voices[voice_index + 1].change_freq(modulator_frequency);
+            }
+        }
+    }
+
+    fn retune_active_voices(&mut self, group: control::VoiceGroup) {
+        let voices_per_note = self.voices_per_note();
+        let stride = if self.fm_config.enabled { 2 } else { 1 };
+        for note_index in 0..self.max_active_notes() {
+            let note = self.active_note[note_index];
+            if note != 0 {
+                for offset in (0..voices_per_note).step_by(stride) {
+                    let index = note_index * voices_per_note + offset;
+                    if group.contains(index) {
+                        self.tune_voice(index, note, true);
+                    }
                 }
             }
         }
@@ -530,6 +577,207 @@ mod tests {
         patch::{Patch, SynthMode},
         Arc, Synth,
     };
+
+    fn tuning_synth(fm: bool) -> Synth {
+        let mut patch: Patch = serde_json::from_slice(include_bytes!(
+            "../examples/soundbank/synth/patches/original/bass.json"
+        )).unwrap();
+        patch.synth_config.mode = SynthMode::QuadPoly;
+        patch.fm_config.enabled = fm;
+        patch.fm_config.modulator_ratio = 2;
+        patch.filter_config.enabled = false;
+        patch.overdrive_config.enabled = false;
+        patch.bitcrunch_config.enabled = false;
+        patch.delay_config.enabled = false;
+        patch.flanger_config.enabled = false;
+        patch.routering_config.lfo_to_voice = [-1; 8];
+        patch.routering_config.lfo_to_freq = -1;
+        patch.routering_config.lfo_to_balance = -1;
+        patch.mixer_config.gain_main = 100;
+        patch.mixer_config.gain_voices = [100, 0, 100, 0, 100, 0, 100, 0];
+        for voice in &mut patch.voices {
+            voice.soundbank_index = 0;
+            voice.glide = false;
+            voice.detune = 0;
+            voice.freq_detune = 0;
+            voice.grains = false;
+            voice.noise = super::noise::NoiseKind::None;
+        }
+        for lfo in &mut patch.lfos {
+            lfo.soundbank_index = 0;
+            lfo.time = 0;
+        }
+        for envelope in &mut patch.envelops {
+            envelope.attack_time = 0;
+            envelope.decay_time = 0;
+            envelope.sustain_level = 100;
+        }
+        let mut patches = BoxedPatches::new();
+        patches.add(BoxedPatch::new(patch));
+        let mut waveforms = BoxedWaveforms::new();
+        waveforms.add(BoxedWaveform::new(include_bytes!(
+            "../examples/soundbank/synth/waveforms/src/000_sample.raw"
+        )));
+        Synth::new(44_100, 0, Arc::new(patches), Arc::new(waveforms))
+    }
+
+    #[test]
+    fn tuning_held_notes_is_grouped_silent_when_invalid_and_persisted() {
+        use super::control::VoiceGroup;
+        let mut synth = tuning_synth(false);
+        synth.note_on(24, 127);
+        assert!(synth.voice_pitch_valid[0]);
+        synth.control().set_voices_freq_detune(VoiceGroup::First, -128);
+        assert!(!synth.voice_pitch_valid[0]);
+        assert!(synth.voice_pitch_valid[1]);
+        assert!((0..100).all(|_| synth.clock_and_output() == [0, 0]));
+        synth.control().set_voices_freq_detune(VoiceGroup::First, 1);
+        assert!(synth.voice_pitch_valid[0]);
+        assert_eq!(synth.voices[0].test_target_frequency(), 169);
+        assert!((0..1000).any(|_| synth.clock_and_output() != [0, 0]));
+        synth.control().set_voices_detune(VoiceGroup::First, i8::MIN);
+        assert!(!synth.voice_pitch_valid[0]);
+        synth.control().set_voices_detune(VoiceGroup::First, 12);
+        assert!(synth.voice_pitch_valid[0]);
+        assert_eq!(synth.voices[0].test_target_frequency(), 327 + 5);
+        let saved = synth.control().get_current_patch();
+        for (index, voice) in saved.voices.iter().enumerate() {
+            assert_eq!(voice.detune, if index % 2 == 0 { 12 } else { 0 });
+            assert_eq!(voice.freq_detune, if index % 2 == 0 { 1 } else { 0 });
+        }
+        let mut buffer = [0; 512];
+        let bytes = postcard::to_slice(&saved, &mut buffer).unwrap();
+        let restored: Patch = postcard::from_bytes(bytes).unwrap();
+        assert!(synth.control().replace_stored_patch(0, restored));
+        synth.note_off(24);
+        synth.load_patch(0);
+        let loaded = synth.control().get_current_patch();
+        assert_eq!(loaded.voices[0].detune, 12);
+        assert_eq!(loaded.voices[0].freq_detune, 1);
+        assert_eq!(loaded.voices[1].detune, 0);
+    }
+
+    #[test]
+    fn tuning_boundaries_and_patch_load_handle_held_notes() {
+        use super::control::VoiceGroup;
+        let mut synth = tuning_synth(false);
+        synth.note_on(24, 127);
+        synth.control().set_voices_detune(VoiceGroup::First, -24);
+        assert!(synth.voice_pitch_valid[0]);
+        synth.control().set_voices_detune(VoiceGroup::First, -25);
+        assert!(!synth.voice_pitch_valid[0]);
+        synth.control().set_voices_detune(VoiceGroup::First, 102);
+        assert_eq!(synth.voices[0].test_target_frequency(), super::MIDI2FREQ[126]);
+        synth.control().set_voices_detune(VoiceGroup::First, 103);
+        assert!(!synth.voice_pitch_valid[0]);
+        synth.control().set_voices_detune(VoiceGroup::First, 0);
+        synth.control().set_voices_freq_detune(VoiceGroup::First, -32);
+        assert_eq!(synth.voices[0].test_target_frequency(), 4);
+        synth.control().set_voices_freq_detune(VoiceGroup::First, -33);
+        assert!(!synth.voice_pitch_valid[0]);
+
+        let mut patch = synth.control().get_current_patch();
+        patch.voices[0].detune = 12;
+        patch.voices[0].freq_detune = 0;
+        assert!(synth.control().replace_stored_patch(0, patch));
+        synth.load_patch(0);
+        assert!(synth.voice_pitch_valid[0]);
+        assert_eq!(synth.voices[0].test_target_frequency(), super::MIDI2FREQ[36]);
+        synth.note_off(24);
+    }
+
+    #[test]
+    fn tuning_extremes_and_fm_held_notes_are_safe() {
+        use super::control::VoiceGroup;
+        let mut synth = tuning_synth(true);
+        synth.note_on(108, 127);
+        synth.control().set_voices_detune(VoiceGroup::All, i8::MAX);
+        assert!(!synth.voice_pitch_valid[0]);
+        synth.control().adjust_fm_modulator_ratio(true);
+        synth.control().set_voices_detune(VoiceGroup::All, 0);
+        assert!(synth.voice_pitch_valid[0]);
+        synth.control().set_voices_freq_detune(VoiceGroup::All, -1);
+        let carrier = super::MIDI2FREQ[108] - 5;
+        assert_eq!(synth.voices[0].test_target_frequency(), carrier);
+        assert_eq!(synth.voices[1].test_target_frequency(), (u32::from(carrier) * 3).min(u32::from(u16::MAX)) as u16);
+        assert_eq!(synth.voices[1].config.freq_detune, 0);
+        synth.note_off(108);
+        synth.control().set_voices_detune(VoiceGroup::All, i8::MIN);
+        synth.note_on(24, 127);
+        assert!(!synth.voice_pitch_valid[0]);
+        synth.note_off(24);
+    }
+
+    #[test]
+    fn disabled_filter_preserves_cutoff_without_disabling_frequency_modulation() {
+        let mut patch: Patch = serde_json::from_slice(include_bytes!(
+            "../examples/soundbank/synth/patches/original/bass.json"
+        ))
+        .unwrap();
+        patch.synth_config.mode = SynthMode::OctoPoly;
+        patch.fm_config.enabled = false;
+        patch.filter_config.enabled = false;
+        patch.filter_config.cutoff_frequency = 1234;
+        patch.overdrive_config.enabled = false;
+        patch.bitcrunch_config.enabled = false;
+        patch.delay_config.enabled = false;
+        patch.flanger_config.enabled = false;
+        patch.mixer_config.gain_main = 100;
+        patch.mixer_config.gain_voices = [100; 8];
+        patch.routering_config.lfo_to_voice = [-1; 8];
+        patch.routering_config.lfo_to_filter = 0;
+        patch.routering_config.lfo_to_freq = 0;
+        patch.routering_config.lfo_to_freq_amount = 300;
+        patch.routering_config.lfo_to_balance = -1;
+        for voice in &mut patch.voices {
+            voice.soundbank_index = 0;
+            voice.grains = false;
+            voice.noise = super::noise::NoiseKind::None;
+        }
+        for lfo in &mut patch.lfos {
+            lfo.soundbank_index = 0;
+            lfo.time = 0;
+        }
+        patch.lfos[0].time = 1;
+        for envelope in &mut patch.envelops {
+            envelope.attack_time = 0;
+            envelope.decay_time = 0;
+            envelope.sustain_level = 100;
+        }
+        let mut waveforms = BoxedWaveforms::new();
+        waveforms.add(BoxedWaveform::new(include_bytes!(
+            "../examples/soundbank/synth/waveforms/src/000_sample.raw"
+        )));
+        let waveforms = Arc::new(waveforms);
+        let make_synth = |patch| {
+            let mut patches = BoxedPatches::new();
+            patches.add(BoxedPatch::new(patch));
+            Synth::new(44_100, 0, Arc::new(patches), Arc::clone(&waveforms))
+        };
+        let mut with_frequency_lfo = make_synth(patch.clone());
+        patch.routering_config.lfo_to_freq = -1;
+        let mut without_frequency_lfo = make_synth(patch);
+        with_frequency_lfo.note_on(60, 127);
+        without_frequency_lfo.note_on(60, 127);
+        let mut frequency_modulated = false;
+        for _ in 0..2000 {
+            frequency_modulated |= with_frequency_lfo.clock() != without_frequency_lfo.clock();
+        }
+        assert!(frequency_modulated);
+        assert_eq!(with_frequency_lfo.filter.config.cutoff_frequency, 1234);
+        assert_eq!(with_frequency_lfo.router.config.lfo_to_filter, 0);
+
+        with_frequency_lfo.control().toggle_filter();
+        with_frequency_lfo.clock();
+        let enabled_cutoff = with_frequency_lfo.filter.config.cutoff_frequency;
+        assert_ne!(enabled_cutoff, 1234);
+        with_frequency_lfo.control().toggle_filter();
+        with_frequency_lfo.control().change_lfo(0, 0, 0);
+        for _ in 0..100 {
+            with_frequency_lfo.clock();
+        }
+        assert_eq!(with_frequency_lfo.filter.config.cutoff_frequency, enabled_cutoff);
+    }
 
     #[test]
     fn fm_note_off_closes_the_released_notes_carrier_envelope() {
