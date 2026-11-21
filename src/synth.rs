@@ -42,6 +42,10 @@ pub struct Synth {
     /// Per-voice velocity tracking to prevent release cutoffs
     voice_velocities: [u8; AMOUNT_OF_VOICES],
     voice_pitch_valid: [bool; AMOUNT_OF_VOICES],
+    /// Cutoff computed from the routed LFO, if any, for the latest sample.
+    pub(crate) lfo_filter_cutoff: Option<u16>,
+    /// When set, the filter is run externally and only the cutoff is computed here.
+    pub(crate) external_filter: bool,
 
     fm_config: FmConfiguration,
     /// Array of envelope generators for shaping sound
@@ -120,6 +124,8 @@ impl Synth {
             active_note: [0; AMOUNT_OF_VOICES],
             voice_velocities: [0; AMOUNT_OF_VOICES],
             voice_pitch_valid: [true; AMOUNT_OF_VOICES],
+            lfo_filter_cutoff: None,
+            external_filter: patch.external_filter,
             mode: patch.synth_config.mode,
             patches,
             waveform_count: waveforms.len(),
@@ -232,6 +238,8 @@ impl Synth {
         self.patch_name = patch.name.clone();
         self.mode = patch.synth_config.mode;
         self.fm_config = patch.fm_config;
+        self.external_filter = patch.external_filter;
+        self.lfo_filter_cutoff = None;
 
         for i in 0..self.voices.len() {
             let config = if patch.fm_config.enabled {
@@ -361,6 +369,7 @@ impl Synth {
                 self.router.config.lfo_to_freq_amount,
             );
         }
+        self.lfo_filter_cutoff = None;
         if self.filter.config.enabled
             && self.router.config.lfo_to_filter != -1
             && self.router.config.lfo_to_filter < 4
@@ -370,7 +379,8 @@ impl Synth {
                     10_000,
                     generate_lfos[self.router.config.lfo_to_filter as usize],
                 );
-            if self.filter.config.cutoff_frequency != lfo_filter as u16 {
+            self.lfo_filter_cutoff = Some(lfo_filter as u16);
+            if !self.external_filter && self.filter.config.cutoff_frequency != lfo_filter as u16 {
                 let mut config = self.filter.config;
                 config.cutoff_frequency = lfo_filter as u16;
                 self.filter.reload(config);
@@ -384,7 +394,9 @@ impl Synth {
         mono_sound = self.flanger.clock(mono_sound);
 
         // Apply filter to mixed signal
-        mono_sound = self.filter.clock(mono_sound);
+        if !self.external_filter {
+            mono_sound = self.filter.clock(mono_sound);
+        }
         
         mono_sound = math::percentage(mono_sound, self.mixer.config.gain_main as i16);
 

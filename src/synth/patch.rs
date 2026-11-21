@@ -103,4 +103,22 @@ pub struct Patch {
     pub flanger_config: FlangerConfiguration,
     #[serde(default)]
     pub fm_config: FmConfiguration,
+    /// Use an external filter instead of the synthesizer's internal filter.
+    #[serde(default)]
+    pub external_filter: bool,
+}
+
+impl Patch {
+    /// Decode a Postcard patch, accepting older patches without a filter source.
+    pub fn from_postcard(bytes: &[u8]) -> Result<Self, postcard::Error> {
+        match postcard::from_bytes(bytes) {
+            Err(postcard::Error::DeserializeUnexpectedEnd) => {
+                let mut legacy = alloc::vec::Vec::with_capacity(bytes.len() + 1);
+                legacy.extend_from_slice(bytes);
+                legacy.push(0);
+                postcard::from_bytes(&legacy)
+            }
+            result => result,
+        }
+    }
 }

@@ -114,6 +114,11 @@ The performance tests on real embedded hardware can be found here [Little Weirdo
 ## Patches
 
 Patches can be fully programmed in Rust or loaded using JSON (Testing) or Postcard (Embedded Devices). 
+The `external_filter` patch setting selects external filtering; it defaults to
+`false` for older JSON patches. Use `Patch::from_postcard` to read both current
+and older Postcard patches. When external filtering is selected, the synth
+bypasses its internal filter and reports LFO cutoff through
+`SynthControl::lfo_filter_cutoff`; the host must configure the external filter.
 - [synth patches](examples/soundbank/synth/patches/original/) for examples.
 - [sampler patches](examples/soundbank/sampler/patches/) for examples.
 

@@ -632,6 +632,7 @@ impl<'a> SynthControl<'a> {
             },
             flanger_config: self.synth.flanger.config,
             fm_config: self.synth.fm_config,
+            external_filter: self.synth.external_filter,
         }
     }
 
@@ -958,6 +959,16 @@ impl<'a> SynthControl<'a> {
             self.synth.filter.config.resonance,
             kind,
         )
+    }
+
+    /// Cutoff currently driven by the routed LFO, if any.
+    pub fn lfo_filter_cutoff(&self) -> Option<u16> {
+        self.synth.lfo_filter_cutoff
+    }
+
+    /// Selects the external filter, bypassing internal filtering.
+    pub fn set_external_filter(&mut self, external: bool) {
+        self.synth.external_filter = external;
     }
 
     pub fn filter_slope(&self) -> FilterSlope {
