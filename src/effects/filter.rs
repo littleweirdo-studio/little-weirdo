@@ -1,8 +1,21 @@
 //! Low, high, band, and notch filters.
 use crate::{effects::Effect, math::fixed_mul};
+use alloc::{collections::TryReserveError, vec::Vec};
 use serde::{Deserialize, Serialize};
 
+extern crate alloc;
+
 const FIXED_ONE: i64 = 1 << 16;
+
+#[derive(Clone, Copy, Default)]
+struct CacheEntry {
+    key: u32,
+    a1: u32,
+    a2: u32,
+    a3: u32,
+    damping: u32,
+    valid: bool,
+}
 
 /// Types of filters available.
 #[derive(Copy, Clone, Serialize, Deserialize)]
@@ -39,6 +52,9 @@ pub struct FilterConfig {
 pub struct Filter {
     pub config: FilterConfig,
     stages: [FilterStage; 2],
+    coefficient_cache: Vec<CacheEntry>,
+    cached_resonance: Option<u16>,
+    cached_damping: i64,
 }
 
 impl Effect for Filter {
@@ -57,6 +73,9 @@ impl Filter {
         let mut filter = Self {
             config,
             stages: [FilterStage::default(); 2],
+            coefficient_cache: Vec::new(),
+            cached_resonance: None,
+            cached_damping: 0,
         };
         filter.prepare_filter();
         filter
@@ -68,19 +87,94 @@ impl Filter {
         self.prepare_filter();
     }
 
+    /// Set the maximum number of cached cutoff/resonance pairs.
+    ///
+    /// The default is zero (disabled). Changing the size clears the cache but
+    /// does not reset filter state. This allocates and must not be called from
+    /// an audio callback. On allocation failure, the existing cache is retained.
+    pub fn set_coefficient_cache_capacity(
+        &mut self,
+        capacity: usize,
+    ) -> Result<(), TryReserveError> {
+        if capacity == self.coefficient_cache.len() {
+            return Ok(());
+        }
+        let mut entries = Vec::new();
+        entries.try_reserve_exact(capacity)?;
+        entries.resize(capacity, CacheEntry::default());
+        self.coefficient_cache = entries;
+        self.cached_resonance = None;
+        Ok(())
+    }
+
+    /// Return the number of coefficient cache entries.
+    pub fn coefficient_cache_capacity(&self) -> usize {
+        self.coefficient_cache.len()
+    }
+
     fn prepare_filter(&mut self) {
-        let g = (self.config.cutoff_frequency as i64 * FIXED_ONE) / u16::MAX as i64;
-        let resonance = self.config.resonance as i64 * FIXED_ONE / u16::MAX as i64;
-        // Map resonance quadratically to Q=0.5..10 so moderate control values
-        // produce an audible peak instead of concentrating it near the maximum.
+        if self.coefficient_cache.is_empty() {
+            let damping = Self::calculate_damping(self.config.resonance);
+            let (a1, a2, a3) = Self::calculate_coefficients(self.config.cutoff_frequency, damping);
+            self.apply_coefficients(a1, a2, a3, damping);
+            return;
+        }
+
+        let key =
+            (u32::from(self.config.resonance) << 16) | u32::from(self.config.cutoff_frequency);
+        // Routed LFO cutoff values are spaced 100 apart.
+        let index =
+            (usize::from(self.config.cutoff_frequency) / 100) % self.coefficient_cache.len();
+        let entry = self.coefficient_cache[index];
+        if entry.valid && entry.key == key {
+            self.apply_coefficients(
+                i64::from(entry.a1),
+                i64::from(entry.a2),
+                i64::from(entry.a3),
+                i64::from(entry.damping),
+            );
+            return;
+        }
+
+        let damping = if self.cached_resonance == Some(self.config.resonance) {
+            self.cached_damping
+        } else {
+            let damping = Self::calculate_damping(self.config.resonance);
+            self.cached_resonance = Some(self.config.resonance);
+            self.cached_damping = damping;
+            damping
+        };
+        let (a1, a2, a3) = Self::calculate_coefficients(self.config.cutoff_frequency, damping);
+        // Q16 coefficients are nonnegative and damping is at most 2 * FIXED_ONE.
+        self.coefficient_cache[index] = CacheEntry {
+            key,
+            a1: a1 as u32,
+            a2: a2 as u32,
+            a3: a3 as u32,
+            damping: damping as u32,
+            valid: true,
+        };
+        self.apply_coefficients(a1, a2, a3, damping);
+    }
+
+    fn calculate_damping(resonance: u16) -> i64 {
+        let resonance = i64::from(resonance) * FIXED_ONE / i64::from(u16::MAX);
+        // Map resonance quadratically to Q=0.5..10.
         let resonance_squared = fixed_mul(resonance, resonance);
         let q = FIXED_ONE / 2 + fixed_mul(FIXED_ONE * 19 / 2, resonance_squared);
-        let damping = FIXED_ONE * FIXED_ONE / q;
+        FIXED_ONE * FIXED_ONE / q
+    }
+
+    fn calculate_coefficients(cutoff: u16, damping: i64) -> (i64, i64, i64) {
+        let g = i64::from(cutoff) * FIXED_ONE / i64::from(u16::MAX);
         let denominator = FIXED_ONE + fixed_mul(g, g + damping);
         let a1 = (FIXED_ONE * FIXED_ONE) / denominator;
         let a2 = fixed_mul(g, a1);
         let a3 = fixed_mul(g, a2);
+        (a1, a2, a3)
+    }
 
+    fn apply_coefficients(&mut self, a1: i64, a2: i64, a3: i64, damping: i64) {
         for stage in &mut self.stages {
             stage.a1 = a1;
             stage.a2 = a2;
@@ -136,8 +230,6 @@ impl FilterStage {
     }
 }
 
-
-
 #[cfg(test)]
 mod tests {
     use super::{Filter, FilterConfig, FilterSlope, KindOfFilter};
@@ -151,6 +243,113 @@ mod tests {
             kind_of_filter: KindOfFilter::Low,
             enabled: true,
             slope,
+        }
+    }
+
+    #[test]
+    fn coefficient_cache_handles_hits_collisions_resizing_and_allocation_failure() {
+        let mut filter = Filter::new(config(0, 0, FilterSlope::Db12));
+        assert_eq!(filter.coefficient_cache_capacity(), 0);
+        filter.set_coefficient_cache_capacity(3).unwrap();
+        assert_eq!(filter.coefficient_cache_capacity(), 3);
+
+        for (cutoff, resonance) in [
+            (1000, 100),
+            (1000, 100),
+            (1300, 100),
+            (1000, 100),
+            (1000, 101),
+            (u16::MAX, u16::MAX),
+            (0, 0),
+        ] {
+            let config = config(cutoff, resonance, FilterSlope::Db12);
+            let reference = Filter::new(config);
+            filter.reload(config);
+            let index = (usize::from(cutoff) / 100) % 3;
+            let entry = filter.coefficient_cache[index];
+            assert!(entry.valid);
+            assert_eq!(entry.key, (u32::from(resonance) << 16) | u32::from(cutoff));
+            for (actual, expected) in filter.stages.iter().zip(reference.stages.iter()) {
+                assert_eq!(
+                    (actual.a1, actual.a2, actual.a3, actual.damping),
+                    (expected.a1, expected.a2, expected.a3, expected.damping)
+                );
+            }
+        }
+
+        assert!(filter.set_coefficient_cache_capacity(usize::MAX).is_err());
+        assert_eq!(filter.coefficient_cache_capacity(), 3);
+        filter.set_coefficient_cache_capacity(1).unwrap();
+        assert_eq!(filter.coefficient_cache_capacity(), 1);
+        assert!(!filter.coefficient_cache[0].valid);
+        filter.set_coefficient_cache_capacity(0).unwrap();
+        assert_eq!(filter.coefficient_cache_capacity(), 0);
+    }
+
+    #[test]
+    fn cached_coefficients_match_uncached_across_parameter_ranges() {
+        let mut cached = Filter::new(config(0, 0, FilterSlope::Db12));
+        cached.set_coefficient_cache_capacity(128).unwrap();
+        let mut check = |cutoff, resonance| {
+            let config = config(cutoff, resonance, FilterSlope::Db12);
+            let reference = Filter::new(config);
+            for _ in 0..2 {
+                cached.reload(config);
+                let actual = cached.stages[0];
+                let expected = reference.stages[0];
+                assert_eq!(
+                    (actual.a1, actual.a2, actual.a3, actual.damping),
+                    (expected.a1, expected.a2, expected.a3, expected.damping),
+                    "cutoff {cutoff}, resonance {resonance}"
+                );
+            }
+        };
+        for resonance in [0, 1, 16_384, 32_385, 49_152, u16::MAX] {
+            for cutoff in 0..=u16::MAX {
+                check(cutoff, resonance);
+            }
+        }
+        for cutoff in [0, 1000, 8000, 32_768, u16::MAX] {
+            for resonance in 0..=u16::MAX {
+                check(cutoff, resonance);
+            }
+        }
+    }
+
+    #[test]
+    fn cached_filter_preserves_audio_and_state_while_parameters_change() {
+        for kind in [
+            KindOfFilter::Low,
+            KindOfFilter::High,
+            KindOfFilter::Band,
+            KindOfFilter::Notch,
+        ] {
+            for slope in [FilterSlope::Db12, FilterSlope::Db24] {
+                let mut config = config(0, 0, slope);
+                config.kind_of_filter = kind;
+                let mut reference = Filter::new(config);
+                let mut cached = Filter::new(config);
+                cached.set_coefficient_cache_capacity(3).unwrap();
+                for index in 0..4096 {
+                    config.cutoff_frequency = [0, 1000, 1300, u16::MAX][index % 4];
+                    config.resonance = [0, 32_385, u16::MAX][(index / 8) % 3];
+                    reference.reload(config);
+                    cached.reload(config);
+                    if index == 1024 {
+                        cached.set_coefficient_cache_capacity(128).unwrap();
+                    } else if index == 2048 {
+                        cached.set_coefficient_cache_capacity(0).unwrap();
+                    } else if index == 3072 {
+                        cached.set_coefficient_cache_capacity(1).unwrap();
+                    }
+                    let input = ((index as i32 * 127 % 20_001) - 10_000) as i16;
+                    assert_eq!(
+                        cached.clock(input),
+                        reference.clock(input),
+                        "sample {index}"
+                    );
+                }
+            }
         }
     }
 

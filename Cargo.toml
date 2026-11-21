@@ -51,3 +51,7 @@ harness = false
 [[bench]]
 name = "synth_benchmark"
 harness = false
+
+[[bench]]
+name = "filter_coefficient_benchmark"
+harness = false

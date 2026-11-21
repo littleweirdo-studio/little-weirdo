@@ -91,6 +91,23 @@ impl Synth {
         control::SynthControl::new(self)
     }
 
+    /// Set the number of internal filter coefficient cache entries.
+    ///
+    /// The default is zero (disabled). This may allocate and must not be
+    /// called from an audio callback. An allocation failure leaves the
+    /// existing cache unchanged.
+    pub fn set_filter_cache_capacity(
+        &mut self,
+        capacity: usize,
+    ) -> Result<(), alloc::collections::TryReserveError> {
+        self.filter.set_coefficient_cache_capacity(capacity)
+    }
+
+    /// Return the number of internal filter coefficient cache entries.
+    pub fn filter_cache_capacity(&self) -> usize {
+        self.filter.coefficient_cache_capacity()
+    }
+
     /// Creates a new instance of the LttL Weirdo Wavetable Synthesizer.
     ///
     /// # Arguments
@@ -631,6 +648,49 @@ mod tests {
             "../examples/soundbank/synth/waveforms/src/000_sample.raw"
         )));
         Synth::new(44_100, 0, Arc::new(patches), Arc::new(waveforms))
+    }
+
+    #[test]
+    fn filter_cache_capacity_is_configurable_and_survives_patch_reload() {
+        let mut synth = tuning_synth(false);
+        assert_eq!(synth.filter_cache_capacity(), 0);
+        synth.set_filter_cache_capacity(128).unwrap();
+        synth.load_patch(0);
+        assert_eq!(synth.filter_cache_capacity(), 128);
+        assert!(synth.set_filter_cache_capacity(usize::MAX).is_err());
+        assert_eq!(synth.filter_cache_capacity(), 128);
+        synth.set_filter_cache_capacity(0).unwrap();
+        assert_eq!(synth.filter_cache_capacity(), 0);
+    }
+
+    #[test]
+    fn cached_filter_matches_synth_audio_with_lfo_and_resonance_changes() {
+        let mut reference = tuning_synth(false);
+        let mut cached = tuning_synth(false);
+        cached.set_filter_cache_capacity(128).unwrap();
+        for synth in [&mut reference, &mut cached] {
+            synth.control().toggle_filter();
+            synth.control().change_lfo(0, 0, 1);
+            synth.control().change_lfo_routing(0, -1, 0);
+            synth.note_on(60, 127);
+        }
+        let mut previous_cutoff = None;
+        let mut cutoff_changed = false;
+        let mut audible = false;
+        for index in 0..4000 {
+            if index == 2000 {
+                reference.control().adjust_filter_resonance(true);
+                cached.control().adjust_filter_resonance(true);
+            }
+            let expected = reference.clock_and_output();
+            let actual = cached.clock_and_output();
+            assert_eq!(actual, expected, "sample {index}");
+            audible |= expected != [0, 0];
+            let cutoff = reference.control().lfo_filter_cutoff();
+            cutoff_changed |= previous_cutoff.is_some() && cutoff != previous_cutoff;
+            previous_cutoff = cutoff;
+        }
+        assert!(audible && cutoff_changed);
     }
 
     #[test]

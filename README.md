@@ -111,6 +111,16 @@ fn main() {
 
 The performance tests on real embedded hardware can be found here [Little Weirdo ESP32](https://github.com/hi-squeaky-things/little-weirdo-esp32)
 
+The internal filter's coefficient cache is disabled by default. To enable it,
+call `synth.set_filter_cache_capacity(128)?` after constructing a synth; pass
+`0` to disable it again. Standalone filters expose
+`set_coefficient_cache_capacity`. Resizing allocates and clears the cache, so
+do it outside the audio callback. Allocation failure is returned to the caller
+without changing the existing cache. Cache entries are keyed by both cutoff
+and resonance; filter state and patch formats are unchanged. Cache performance
+and memory costs depend on the target and workload; see
+[filter benchmarks](benches/PERFORMANCE.md).
+
 ## Patches
 
 Patches can be fully programmed in Rust or loaded using JSON (Testing) or Postcard (Embedded Devices). 
