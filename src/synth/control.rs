@@ -633,6 +633,7 @@ impl<'a> SynthControl<'a> {
             flanger_config: self.synth.flanger.config,
             fm_config: self.synth.fm_config,
             external_filter: self.synth.external_filter,
+            digital_gain: self.synth.digital_gain,
         }
     }
 
@@ -1265,6 +1266,11 @@ impl<'a> SynthControl<'a> {
     /// Change the main volume of the synthesizer
     pub fn change_main_volume(&mut self, velocity: u8) {
         self.synth.mixer.config.gain_main = velocity;
+    }
+
+    /// Set digital output gain as a percentage (100 is unity).
+    pub fn set_digital_gain(&mut self, gain: u16) {
+        self.synth.digital_gain = gain;
     }
 
     /// Change the filter cutoff frequency

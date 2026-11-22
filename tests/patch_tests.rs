@@ -30,6 +30,7 @@ fn test_patch_deserialization_json() {
     assert_eq!(patch.flanger_config.mix_percentage, 40);
     assert!(!patch.fm_config.enabled);
     assert!(!patch.external_filter);
+    assert_eq!(patch.digital_gain, 100);
     assert_eq!(patch.fm_config.carrier_waveform, 0);
     assert_eq!(patch.fm_config.modulator_waveform, 0);
     assert_eq!(patch.fm_config.modulator_ratio, 1);
@@ -39,6 +40,46 @@ fn test_patch_deserialization_json() {
         KindOfFilter::Low
     ));
     assert!(matches!(patch.filter_config.slope, FilterSlope::Db12));
+}
+
+#[test]
+fn digital_gain_roundtrips_and_legacy_postcard_defaults_to_unity() {
+    let mut patch: Patch = serde_json::from_slice(include_bytes!(
+        "../examples/soundbank/synth/patches/original/bass.json"
+    ))
+    .unwrap();
+    for gain in [0, 100, 200, u16::MAX] {
+        patch.digital_gain = gain;
+        let json = serde_json::to_string(&patch).unwrap();
+        let decoded: Patch = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded.digital_gain, gain);
+        let mut buffer = [0; 512];
+        let bytes = postcard::to_slice(&patch, &mut buffer).unwrap();
+        let decoded = Patch::from_postcard(bytes).unwrap();
+        assert_eq!(decoded.digital_gain, gain);
+    }
+
+    patch.digital_gain = 100;
+    for external in [false, true] {
+        patch.external_filter = external;
+        let mut buffer = [0; 512];
+        let bytes = postcard::to_slice(&patch, &mut buffer).unwrap();
+        let old_with_filter = &bytes[..bytes.len() - 1];
+        let decoded = Patch::from_postcard(old_with_filter).unwrap();
+        assert_eq!(decoded.digital_gain, 100);
+        assert_eq!(decoded.external_filter, external);
+        if !external {
+            let old_without_filter = &bytes[..bytes.len() - 2];
+            let decoded = Patch::from_postcard(old_without_filter).unwrap();
+            assert_eq!(decoded.digital_gain, 100);
+            assert!(!decoded.external_filter);
+        }
+    }
+
+    patch.digital_gain = 300;
+    let mut buffer = [0; 512];
+    let bytes = postcard::to_slice(&patch, &mut buffer).unwrap();
+    assert!(Patch::from_postcard(&bytes[..bytes.len() - 1]).is_err());
 }
 
 #[test]

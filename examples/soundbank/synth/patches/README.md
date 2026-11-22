@@ -15,10 +15,8 @@ These patches are for constraint based environment like Embedded systems. We are
 
 ```rust
 use little_weirdo::synth::patch::Patch;
-use postcard;
-
 let patch_bytes: &[u8] = include_bytes!("patch.lpw");
-let patch: Patch = postcard::from_bytes(patch_bytes).unwrap();
+let patch: Patch = Patch::from_postcard(patch_bytes).unwrap();
 ```
 
 # Synthesizer Patch Configuration

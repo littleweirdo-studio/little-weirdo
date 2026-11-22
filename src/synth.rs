@@ -69,6 +69,7 @@ pub struct Synth {
     flanger: Flanger,
     /// Mixer for combining audio signals
     mixer: Mixer,
+    digital_gain: u16,
     /// Array tracking active notes
     active_note: [u8; AMOUNT_OF_VOICES],
     /// Current operating mode of the synthesizer
@@ -133,6 +134,7 @@ impl Synth {
             lfo: Synth::init_lfos(sample_rate, patch, Arc::clone(&waveforms)),
             filter: Filter::new(patch.filter_config),
             mixer: Mixer::new(patch.mixer_config),
+            digital_gain: patch.digital_gain,
             overdrive: Overdrive::new(patch.overdrive_config),
             bitcrunch: Bitcrunch::new(patch.bitcrunch_config),
             delay: Delay::new(patch.delay_config, sample_rate),
@@ -256,6 +258,7 @@ impl Synth {
         self.mode = patch.synth_config.mode;
         self.fm_config = patch.fm_config;
         self.external_filter = patch.external_filter;
+        self.digital_gain = patch.digital_gain;
         self.lfo_filter_cutoff = None;
 
         for i in 0..self.voices.len() {
@@ -414,8 +417,8 @@ impl Synth {
         if !self.external_filter {
             mono_sound = self.filter.clock(mono_sound);
         }
-        
-        mono_sound = math::percentage(mono_sound, self.mixer.config.gain_main as i16);
+        mono_sound = Mixer::apply_output_gain(mono_sound, self.mixer.config.gain_main as u16);
+        mono_sound = Mixer::apply_output_gain(mono_sound, self.digital_gain);
 
         // Apply panning
         let mut pan_percentage = self.mixer.config.balance; // pan_value is already in percentage (-100 to 100)
@@ -661,6 +664,40 @@ mod tests {
         assert_eq!(synth.filter_cache_capacity(), 128);
         synth.set_filter_cache_capacity(0).unwrap();
         assert_eq!(synth.filter_cache_capacity(), 0);
+    }
+
+    #[test]
+    fn digital_gain_boosts_filtered_output_and_is_saved_and_reloaded() {
+        let mut reference = tuning_synth(false);
+        let mut boosted = tuning_synth(false);
+        for synth in [&mut reference, &mut boosted] {
+            synth.control().toggle_filter();
+            synth.control().change_main_volume(50);
+            synth.note_on(60, 127);
+        }
+        boosted.control().set_digital_gain(300);
+        let mut audible = false;
+        let mut louder = false;
+        for _ in 0..4000 {
+            let original = reference.clock_and_output();
+            let amplified = boosted.clock_and_output();
+            for channel in 0..2 {
+                let expected = (original[channel] as i32 * 3)
+                    .clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+                assert_eq!(amplified[channel], expected);
+                audible |= original[channel] != 0;
+                louder |= amplified[channel].unsigned_abs() > original[channel].unsigned_abs();
+            }
+        }
+        assert!(audible && louder);
+
+        let saved = boosted.control().get_current_patch();
+        assert_eq!(saved.digital_gain, 300);
+        assert!(boosted.control().replace_stored_patch(0, saved));
+        boosted.control().set_digital_gain(0);
+        assert_eq!(boosted.clock_and_output(), [0, 0]);
+        boosted.load_patch(0);
+        assert_eq!(boosted.control().get_current_patch().digital_gain, 300);
     }
 
     #[test]

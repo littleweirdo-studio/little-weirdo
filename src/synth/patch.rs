@@ -106,17 +106,35 @@ pub struct Patch {
     /// Use an external filter instead of the synthesizer's internal filter.
     #[serde(default)]
     pub external_filter: bool,
+    /// Digital output gain as a percentage; 100 is unity.
+    #[serde(default = "default_digital_gain")]
+    pub digital_gain: u16,
+}
+
+fn default_digital_gain() -> u16 {
+    100
 }
 
 impl Patch {
-    /// Decode a Postcard patch, accepting older patches without a filter source.
+    /// Decode a Postcard patch, accepting older patches without trailing fields.
     pub fn from_postcard(bytes: &[u8]) -> Result<Self, postcard::Error> {
         match postcard::from_bytes(bytes) {
-            Err(postcard::Error::DeserializeUnexpectedEnd) => {
-                let mut legacy = alloc::vec::Vec::with_capacity(bytes.len() + 1);
+            Err(error @ postcard::Error::DeserializeUnexpectedEnd) => {
+                let mut legacy = alloc::vec::Vec::with_capacity(bytes.len() + 2);
                 legacy.extend_from_slice(bytes);
-                legacy.push(0);
-                postcard::from_bytes(&legacy)
+                legacy.push(default_digital_gain() as u8);
+                let result = match postcard::from_bytes::<Self>(&legacy) {
+                    Err(postcard::Error::DeserializeBadBool) => {
+                        legacy.pop();
+                        legacy.extend_from_slice(&[0, default_digital_gain() as u8]);
+                        postcard::from_bytes(&legacy)
+                    }
+                    result => result,
+                };
+                match result {
+                    Ok(patch) if patch.digital_gain != default_digital_gain() => Err(error),
+                    result => result,
+                }
             }
             result => result,
         }
