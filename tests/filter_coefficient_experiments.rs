@@ -36,6 +36,9 @@ impl Stage {
             KindOfFilter::High => high,
             KindOfFilter::Band => v1,
             KindOfFilter::Notch => high.saturating_add(v2),
+            KindOfFilter::LowShelf | KindOfFilter::HighShelf => {
+                unreachable!("experiment covers the state-variable filters")
+            }
         }
     }
 }

@@ -19,7 +19,12 @@ use crate::{
     synth::data::patches::{BoxedPatches, Patches},
 };
 
-use self::{data::frequencies::MIDI2FREQ, effects::filter::Filter, mixer::Mixer, patch::Patch};
+use self::{
+    data::frequencies::MIDI2FREQ,
+    effects::filter::{Filter, FilterConfig},
+    mixer::Mixer,
+    patch::Patch,
+};
 
 /// Trait for clockable components that can process samples
 pub trait Clockable {
@@ -44,8 +49,10 @@ pub struct Synth {
     voice_pitch_valid: [bool; AMOUNT_OF_VOICES],
     /// Cutoff computed from the routed LFO, if any, for the latest sample.
     pub(crate) lfo_filter_cutoff: Option<u16>,
-    /// When set, the filter is run externally and only the cutoff is computed here.
+    /// Selects which filter the controls edit; both filters can remain enabled.
     pub(crate) external_filter: bool,
+    pub(crate) internal_filter_config: FilterConfig,
+    pub(crate) external_filter_config: FilterConfig,
 
     fm_config: FmConfiguration,
     /// Array of envelope generators for shaping sound
@@ -125,6 +132,7 @@ impl Synth {
         waveforms: alloc::sync::Arc<BoxedWaveforms>,
     ) -> Self {
         let patch = patches.get_patches_reference(patch_selected);
+        let (internal_filter, external_filter_config) = patch.filter_configs();
         Self {
             patch_name: patch.name.clone(),
             sample_rate,
@@ -132,7 +140,7 @@ impl Synth {
             fm_config: patch.fm_config,
             envelops: Synth::init_envs(sample_rate, patch),
             lfo: Synth::init_lfos(sample_rate, patch, Arc::clone(&waveforms)),
-            filter: Filter::new(patch.filter_config),
+            filter: Filter::new(internal_filter),
             mixer: Mixer::new(patch.mixer_config),
             digital_gain: patch.digital_gain,
             overdrive: Overdrive::new(patch.overdrive_config),
@@ -145,6 +153,8 @@ impl Synth {
             voice_pitch_valid: [true; AMOUNT_OF_VOICES],
             lfo_filter_cutoff: None,
             external_filter: patch.external_filter,
+            internal_filter_config: internal_filter,
+            external_filter_config,
             mode: patch.synth_config.mode,
             patches,
             waveform_count: waveforms.len(),
@@ -260,6 +270,9 @@ impl Synth {
         self.external_filter = patch.external_filter;
         self.digital_gain = patch.digital_gain;
         self.lfo_filter_cutoff = None;
+        let (internal_filter, external_filter) = patch.filter_configs();
+        self.internal_filter_config = internal_filter;
+        self.external_filter_config = external_filter;
 
         for i in 0..self.voices.len() {
             let config = if patch.fm_config.enabled {
@@ -281,7 +294,7 @@ impl Synth {
         self.router.reload(patch.routering_config);
 
         //effects
-        self.filter.reload(patch.filter_config);
+        self.filter.reload(internal_filter);
         self.overdrive.reload(patch.overdrive_config);
         self.delay.reload(patch.delay_config, self.sample_rate);
         self.flanger.reload(patch.flanger_config, self.sample_rate);
@@ -390,7 +403,7 @@ impl Synth {
             );
         }
         self.lfo_filter_cutoff = None;
-        if self.filter.config.enabled
+        if (self.internal_filter_config.enabled || self.external_filter_config.enabled)
             && self.router.config.lfo_to_filter != -1
             && self.router.config.lfo_to_filter < 4
         {
@@ -400,11 +413,15 @@ impl Synth {
                     generate_lfos[self.router.config.lfo_to_filter as usize],
                 );
             self.lfo_filter_cutoff = Some(lfo_filter as u16);
-            if !self.external_filter && self.filter.config.cutoff_frequency != lfo_filter as u16 {
-                let mut config = self.filter.config;
+            if self.internal_filter_config.enabled
+                && self.filter.config.cutoff_frequency != lfo_filter as u16
+            {
+                let mut config = self.internal_filter_config;
                 config.cutoff_frequency = lfo_filter as u16;
                 self.filter.reload(config);
             }
+        } else if self.filter.config.cutoff_frequency != self.internal_filter_config.cutoff_frequency {
+            self.filter.reload(self.internal_filter_config);
         }
 
         // Apply final effects
@@ -414,9 +431,7 @@ impl Synth {
         mono_sound = self.flanger.clock(mono_sound);
 
         // Apply filter to mixed signal
-        if !self.external_filter {
-            mono_sound = self.filter.clock(mono_sound);
-        }
+        mono_sound = self.filter.clock(mono_sound);
         mono_sound = Mixer::apply_output_gain(mono_sound, self.mixer.config.gain_main as u16);
         mono_sound = Mixer::apply_output_gain(mono_sound, self.digital_gain);
 
@@ -885,7 +900,43 @@ mod tests {
         for _ in 0..100 {
             with_frequency_lfo.clock();
         }
-        assert_eq!(with_frequency_lfo.filter.config.cutoff_frequency, enabled_cutoff);
+        assert_eq!(with_frequency_lfo.filter.config.cutoff_frequency, 1234);
+    }
+
+    #[test]
+    fn shared_filter_lfo_preserves_independent_base_settings() {
+        let mut synth = tuning_synth(false);
+        synth.control().set_external_filter(false);
+        synth.control().toggle_filter();
+        synth.control().change_cutoff(10);
+        synth.control().set_external_filter(true);
+        synth.control().toggle_filter();
+        synth.control().change_cutoff(30);
+        synth.control().set_lfo_routing(0, -1, 0, -1);
+        synth.clock();
+        let modulated = synth.control().lfo_filter_cutoff().unwrap();
+        assert_eq!(synth.filter.config.cutoff_frequency, modulated);
+        assert_eq!(synth.control().filter_config(false).cutoff_frequency, 2550);
+        assert_eq!(synth.control().filter_config(true).cutoff_frequency, 7650);
+
+        synth.control().toggle_filter();
+        synth.clock();
+        assert!(synth.control().lfo_filter_cutoff().is_some());
+        synth.control().set_external_filter(false);
+        synth.control().toggle_filter();
+        synth.clock();
+        assert!(synth.control().lfo_filter_cutoff().is_none());
+        assert_eq!(synth.filter.config.cutoff_frequency, 2550);
+
+        synth.control().set_external_filter(true);
+        synth.control().toggle_filter();
+        synth.clock();
+        assert!(synth.control().lfo_filter_cutoff().is_some());
+        assert_eq!(synth.filter.config.cutoff_frequency, 2550);
+        synth.control().set_lfo_routing(-1, -1, 0, -1);
+        synth.clock();
+        assert!(synth.control().lfo_filter_cutoff().is_none());
+        assert_eq!(synth.control().filter_config(true).cutoff_frequency, 7650);
     }
 
     #[test]

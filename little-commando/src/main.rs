@@ -9,7 +9,9 @@ use crossterm::{
     execute,
     terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
 };
-use little_weirdo::effects::filter::FilterSlope;
+use little_weirdo::effects::filter::{
+    shelf_gain_control, shelf_gain_db, FilterConfig, FilterSlope, KindOfFilter,
+};
 use little_weirdo::synth::data::patches::{BoxedPatch, BoxedPatches, Patches};
 use little_weirdo::synth::noise::{self, NoiseKind};
 use little_weirdo::synth::patch::Patch;
@@ -140,6 +142,7 @@ enum AudioCommand {
     NoteOff(u8),
     AdjustFm(FmParameter, bool),
     AdjustEffect(EffectParameter, bool),
+    SelectFilter(bool),
     ToggleEffect(EffectToggle),
     SetEnvelope(EnvelopeParameter, u16),
     ToggleFm(bool),
@@ -186,6 +189,8 @@ struct SynthPanel {
     filter_resonance: u16,
     filter_kind: u8,
     filter_slope: u8,
+    filter_external: bool,
+    filter_configs: [FilterConfig; 2],
     distortion_enabled: bool,
     distortion_kind: u8,
     distortion_threshold: u16,
@@ -450,11 +455,16 @@ fn main() -> anyhow::Result<()> {
         flanger_depth_ms,
         flanger_rate_hz,
         flanger_mix,
-        filter_enabled: patch.filter_config.enabled,
+        filter_enabled,
         filter_cutoff,
         filter_resonance,
         filter_kind,
         filter_slope,
+        filter_external: patch.external_filter,
+        filter_configs: {
+            let (internal, external) = patch.filter_configs();
+            [internal, external]
+        },
         distortion_enabled: patch.overdrive_config.enabled,
         distortion_kind,
         distortion_threshold,
@@ -778,7 +788,7 @@ fn menu_item_count(menu: Menu) -> usize {
     match menu {
         Menu::Fm => 5,
         Menu::Voices => 4,
-        Menu::Effects => 17,
+        Menu::Effects => 18,
         Menu::Envelope => 4,
         Menu::Live => 1,
         Menu::Devices => 2,
@@ -805,7 +815,9 @@ fn adjust_patch_selected(
             panel.modulator_waveform = patch.fm_config.modulator_waveform;
             panel.modulation_depth_hz = patch.fm_config.modulation_depth_hz;
 
-            panel.filter_enabled = patch.filter_config.enabled;
+            let (internal, external) = patch.filter_configs();
+            panel.filter_configs = [internal, external];
+            panel.filter_external = patch.external_filter;
             panel.distortion_enabled = patch.overdrive_config.enabled;
 
             panel.attack_time_ms = patch.envelops[0].attack_time;
@@ -838,6 +850,7 @@ fn adjust_patch_selected(
                 patch.lfos[3].time,
             ];
 
+            refresh_panel_filter(panel);
             audio_tx.send(AudioCommand::LoadPatch(panel.patch_id))?;
         }
         _ => {}
@@ -1009,6 +1022,9 @@ fn adjust_effect_selected(
     };
     if let Some((toggle, enabled)) = toggle {
         *enabled = !*enabled;
+        if panel.selected == 9 {
+            remember_panel_filter(panel);
+        }
         audio_tx.send(AudioCommand::ToggleEffect(toggle))?;
         return Ok(());
     }
@@ -1048,19 +1064,30 @@ fn adjust_effect_selected(
             EffectParameter::FilterCutoff
         }
         11 => {
-            panel.filter_resonance = step_u16(panel.filter_resonance, clockwise, 500, 0, u16::MAX);
+            panel.filter_resonance = if matches!(panel.filter_kind, 4 | 5) {
+                let gain = shelf_gain_db(panel.filter_resonance);
+                shelf_gain_control(if clockwise { gain + 1 } else { gain - 1 })
+            } else {
+                step_u16(panel.filter_resonance, clockwise, 500, 0, u16::MAX)
+            };
             EffectParameter::FilterResonance
         }
         12 => {
             panel.filter_kind = panel
                 .filter_kind
-                .wrapping_add(if clockwise { 1 } else { 3 })
-                % 4;
+                .wrapping_add(if clockwise { 1 } else { 5 })
+                % 6;
             EffectParameter::FilterKind
         }
         13 => {
             panel.filter_slope = panel.filter_slope.wrapping_add(1) % 2;
             EffectParameter::FilterSlope
+        }
+        17 => {
+            panel.filter_external = !panel.filter_external;
+            refresh_panel_filter(panel);
+            audio_tx.send(AudioCommand::SelectFilter(panel.filter_external))?;
+            return Ok(());
         }
         15 => {
             panel.distortion_kind =
@@ -1081,8 +1108,50 @@ fn adjust_effect_selected(
             EffectParameter::DistortionThreshold
         }
     };
+    if (10..=13).contains(&panel.selected) {
+        remember_panel_filter(panel);
+    }
     audio_tx.send(AudioCommand::AdjustEffect(parameter, clockwise))?;
     Ok(())
+}
+
+fn refresh_panel_filter(panel: &mut SynthPanel) {
+    let config = panel.filter_configs[usize::from(panel.filter_external)];
+    panel.filter_enabled = config.enabled;
+    panel.filter_cutoff = config.cutoff_frequency;
+    panel.filter_resonance = config.resonance;
+    panel.filter_kind = match config.kind_of_filter {
+        KindOfFilter::Low => 0,
+        KindOfFilter::High => 1,
+        KindOfFilter::Band => 2,
+        KindOfFilter::Notch => 3,
+        KindOfFilter::LowShelf => 4,
+        KindOfFilter::HighShelf => 5,
+    };
+    panel.filter_slope = match config.slope {
+        FilterSlope::Db12 => 0,
+        FilterSlope::Db24 => 1,
+    };
+}
+
+fn remember_panel_filter(panel: &mut SynthPanel) {
+    let config = &mut panel.filter_configs[usize::from(panel.filter_external)];
+    config.enabled = panel.filter_enabled;
+    config.cutoff_frequency = panel.filter_cutoff;
+    config.resonance = panel.filter_resonance;
+    config.kind_of_filter = match panel.filter_kind {
+        0 => KindOfFilter::Low,
+        1 => KindOfFilter::High,
+        2 => KindOfFilter::Band,
+        3 => KindOfFilter::Notch,
+        4 => KindOfFilter::LowShelf,
+        _ => KindOfFilter::HighShelf,
+    };
+    config.slope = if panel.filter_slope == 0 {
+        FilterSlope::Db12
+    } else {
+        FilterSlope::Db24
+    };
 }
 
 fn step_u16(value: u16, clockwise: bool, amount: u16, minimum: u16, maximum: u16) -> u16 {
@@ -1122,7 +1191,14 @@ fn on_off_select(select: i8) -> &'static str {
 }
 
 fn filter_kind_name(kind: u8) -> &'static str {
-    ["Low-pass", "High-pass", "Band-pass", "Notch"][kind as usize % 4]
+    [
+        "Low-pass",
+        "High-pass",
+        "Band-pass",
+        "Notch",
+        "Low shelf",
+        "High shelf",
+    ][kind as usize % 6]
 }
 
 fn filter_slope_name(slope: u8) -> &'static str {
@@ -1317,7 +1393,14 @@ fn draw_panel(frame: &mut ratatui::Frame<'_>, panel: &SynthPanel) {
             format!("│   └─ Mix        : {}%", panel.flanger_mix),
             format!("├──Filter         : {}", on_off(panel.filter_enabled)),
             format!("│   ├─ Cutoff     : {}", panel.filter_cutoff),
-            format!("│   ├─ Resonance  : {}", panel.filter_resonance),
+            if matches!(panel.filter_kind, 4 | 5) {
+                format!(
+                    "│   ├─ Shelf gain : {:+} dB",
+                    shelf_gain_db(panel.filter_resonance)
+                )
+            } else {
+                format!("│   ├─ Resonance  : {}", panel.filter_resonance)
+            },
             format!(
                 "│   ├─ Type       : {}",
                 filter_kind_name(panel.filter_kind)
@@ -1332,6 +1415,14 @@ fn draw_panel(frame: &mut ratatui::Frame<'_>, panel: &SynthPanel) {
                 distortion_kind_name(panel.distortion_kind)
             ),
             format!("   └─  Threshold  : {}", panel.distortion_threshold),
+            format!(
+                "└──Filter target  : {}",
+                if panel.filter_external {
+                    "External (no codec)"
+                } else {
+                    "Internal"
+                }
+            ),
         ],
         Menu::Envelope => vec![
             format!("├─ Attack     : {} ms", panel.attack_time_ms),
@@ -1731,6 +1822,7 @@ fn process_command(synth: &mut synth::Synth, command: AudioCommand) {
                 }
             }
         }
+        AudioCommand::SelectFilter(external) => synth.control().set_external_filter(external),
         AudioCommand::ToggleEffect(effect) => {
             let mut control = synth.control();
             match effect {

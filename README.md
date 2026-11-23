@@ -119,16 +119,27 @@ do it outside the audio callback. Allocation failure is returned to the caller
 without changing the existing cache. Cache entries are keyed by both cutoff
 and resonance; filter state and patch formats are unchanged. Cache performance
 and memory costs depend on the target and workload; see
-[filter benchmarks](benches/PERFORMANCE.md).
+[filter benchmarks](benches/PERFORMANCE.md). The coefficient cache applies to
+the state-variable filter types, not the shelf filters.
 
 ## Patches
 
 Patches can be fully programmed in Rust or loaded using JSON (Testing) or Postcard (Embedded Devices). 
-The `external_filter` patch setting selects external filtering; it defaults to
-`false` for older JSON patches. Use `Patch::from_postcard` to read both current
-and older Postcard patches. When external filtering is selected, the synth
-bypasses its internal filter and reports LFO cutoff through
-`SynthControl::lfo_filter_cutoff`; the host must configure the external filter.
+Filter choices include `LowShelf` and `HighShelf`. For these kinds the existing
+`resonance` field is interpreted as shelf gain, from -12 dB to +12 dB in 1 dB
+steps; `shelf_gain_control` and `shelf_gain_db` convert between the stored value
+and decibels. Switching kinds reinterprets the same value, so gain and
+resonance are not stored separately. Both slope choices use cascaded
+first-order sections and preserve the selected total shelf gain. Existing
+patches remain readable; older software cannot read the new filter kinds.
+
+The internal and external filters have independent settings and can be enabled
+together. `external_filter` selects which filter the controls edit; the host
+must configure the external filter itself. The routed filter LFO modulates both
+enabled filters, and `SynthControl::lfo_filter_cutoff` reports its current
+cutoff for the host. Legacy patches retain their selected filter and leave the
+other disabled. Use `Patch::from_postcard` to read current and older patches.
+Little Commando can edit both settings, but its audio has no external codec.
 - [synth patches](examples/soundbank/synth/patches/original/) for examples.
 - [sampler patches](examples/soundbank/sampler/patches/) for examples.
 

@@ -103,12 +103,15 @@ pub struct Patch {
     pub flanger_config: FlangerConfiguration,
     #[serde(default)]
     pub fm_config: FmConfiguration,
-    /// Use an external filter instead of the synthesizer's internal filter.
+    /// Select which filter is edited by the controls.
     #[serde(default)]
     pub external_filter: bool,
     /// Digital output gain as a percentage; 100 is unity.
     #[serde(default = "default_digital_gain")]
     pub digital_gain: u16,
+    /// External filter settings. Missing in legacy patches that used one filter.
+    #[serde(default)]
+    pub external_filter_config: Option<FilterConfig>,
 }
 
 fn default_digital_gain() -> u16 {
@@ -116,25 +119,49 @@ fn default_digital_gain() -> u16 {
 }
 
 impl Patch {
+    /// Return independent internal and external settings, preserving legacy routing.
+    pub fn filter_configs(&self) -> (FilterConfig, FilterConfig) {
+        if let Some(external) = self.external_filter_config {
+            return (self.filter_config, external);
+        }
+        let mut inactive = self.filter_config;
+        inactive.enabled = false;
+        if self.external_filter {
+            (inactive, self.filter_config)
+        } else {
+            (self.filter_config, inactive)
+        }
+    }
+
+    /// Convert legacy single-filter settings to independent settings.
+    pub fn normalize_filter_configs(&mut self) {
+        let (internal, external) = self.filter_configs();
+        self.filter_config = internal;
+        self.external_filter_config = Some(external);
+    }
+
     /// Decode a Postcard patch, accepting older patches without trailing fields.
     pub fn from_postcard(bytes: &[u8]) -> Result<Self, postcard::Error> {
         match postcard::from_bytes(bytes) {
             Err(error @ postcard::Error::DeserializeUnexpectedEnd) => {
-                let mut legacy = alloc::vec::Vec::with_capacity(bytes.len() + 2);
-                legacy.extend_from_slice(bytes);
-                legacy.push(default_digital_gain() as u8);
-                let result = match postcard::from_bytes::<Self>(&legacy) {
-                    Err(postcard::Error::DeserializeBadBool) => {
-                        legacy.pop();
-                        legacy.extend_from_slice(&[0, default_digital_gain() as u8]);
-                        postcard::from_bytes(&legacy)
+                for (suffix, require_default_gain, require_internal) in [
+                    (&[0][..], false, false),
+                    (&[100, 0][..], true, false),
+                    (&[0, 100, 0][..], true, true),
+                ] {
+                    let mut legacy = alloc::vec::Vec::with_capacity(bytes.len() + suffix.len());
+                    legacy.extend_from_slice(bytes);
+                    legacy.extend_from_slice(suffix);
+                    if let Ok(patch) = postcard::from_bytes::<Self>(&legacy) {
+                        if patch.external_filter_config.is_none()
+                            && (!require_default_gain || patch.digital_gain == default_digital_gain())
+                            && (!require_internal || !patch.external_filter)
+                        {
+                            return Ok(patch);
+                        }
                     }
-                    result => result,
-                };
-                match result {
-                    Ok(patch) if patch.digital_gain != default_digital_gain() => Err(error),
-                    result => result,
                 }
+                Err(error)
             }
             result => result,
         }

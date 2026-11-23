@@ -64,12 +64,12 @@ fn digital_gain_roundtrips_and_legacy_postcard_defaults_to_unity() {
         patch.external_filter = external;
         let mut buffer = [0; 512];
         let bytes = postcard::to_slice(&patch, &mut buffer).unwrap();
-        let old_with_filter = &bytes[..bytes.len() - 1];
+        let old_with_filter = &bytes[..bytes.len() - 2];
         let decoded = Patch::from_postcard(old_with_filter).unwrap();
         assert_eq!(decoded.digital_gain, 100);
         assert_eq!(decoded.external_filter, external);
         if !external {
-            let old_without_filter = &bytes[..bytes.len() - 2];
+            let old_without_filter = &bytes[..bytes.len() - 3];
             let decoded = Patch::from_postcard(old_without_filter).unwrap();
             assert_eq!(decoded.digital_gain, 100);
             assert!(!decoded.external_filter);
@@ -79,7 +79,7 @@ fn digital_gain_roundtrips_and_legacy_postcard_defaults_to_unity() {
     patch.digital_gain = 300;
     let mut buffer = [0; 512];
     let bytes = postcard::to_slice(&patch, &mut buffer).unwrap();
-    assert!(Patch::from_postcard(&bytes[..bytes.len() - 1]).is_err());
+    assert!(Patch::from_postcard(&bytes[..bytes.len() - 2]).is_err());
 }
 
 #[test]
@@ -130,6 +130,33 @@ fn twenty_four_db_filter_mode_roundtrips_in_postcard() {
         KindOfFilter::Low
     ));
     assert!(matches!(decoded.filter_config.slope, FilterSlope::Db24));
+}
+
+#[test]
+fn shelf_kinds_and_gain_roundtrip_in_json_and_postcard() {
+    let mut patch: Patch = serde_json::from_slice(include_bytes!(
+        "../examples/soundbank/synth/patches/original/bass.json"
+    ))
+    .unwrap();
+    for kind in [KindOfFilter::LowShelf, KindOfFilter::HighShelf] {
+        for gain in [-12, 0, 12] {
+            patch.filter_config.kind_of_filter = kind;
+            patch.filter_config.resonance =
+                little_weirdo::effects::filter::shelf_gain_control(gain);
+            let json = serde_json::to_string(&patch).unwrap();
+            let json_patch: Patch = serde_json::from_str(&json).unwrap();
+            let mut buffer = [0; 512];
+            let bytes = postcard::to_slice(&patch, &mut buffer).unwrap();
+            let binary_patch = Patch::from_postcard(bytes).unwrap();
+            for decoded in [json_patch, binary_patch] {
+                assert_eq!(
+                    core::mem::discriminant(&decoded.filter_config.kind_of_filter),
+                    core::mem::discriminant(&kind)
+                );
+                assert_eq!(decoded.filter_config.resonance, patch.filter_config.resonance);
+            }
+        }
+    }
 }
 
 #[test]
@@ -194,7 +221,7 @@ fn filter_source_roundtrips_and_legacy_postcard_defaults_to_internal() {
 }
 
 #[test]
-fn external_filter_bypasses_the_internal_filter() {
+fn legacy_external_bypasses_internal_but_independent_filters_run_together() {
     let mut patch: Patch = serde_json::from_slice(include_bytes!(
         "../examples/soundbank/synth/patches/original/bass.json"
     ))
@@ -221,22 +248,79 @@ fn external_filter_bypasses_the_internal_filter() {
     let mut internal = make_synth(patch.clone());
     patch.external_filter = true;
     let mut external = make_synth(patch.clone());
+    patch.external_filter_config = Some(patch.filter_config);
+    let mut both = make_synth(patch.clone());
+    patch.external_filter_config = None;
     patch.filter_config.enabled = false;
     let mut bypassed = make_synth(patch);
-    for synth in [&mut internal, &mut external, &mut bypassed] {
+    for synth in [&mut internal, &mut external, &mut both, &mut bypassed] {
         synth.note_on(60, 127);
     }
     let mut internal_differs = false;
     for _ in 0..1_000 {
         let dry = bypassed.clock_and_output();
         assert_eq!(external.clock_and_output(), dry);
-        internal_differs |= internal.clock_and_output() != dry;
+        let filtered = internal.clock_and_output();
+        assert_eq!(both.clock_and_output(), filtered);
+        internal_differs |= filtered != dry;
     }
     assert!(internal_differs);
 }
 
 #[test]
-fn loading_filter_source_restores_routing_and_enabled_state() {
+fn independent_filter_settings_roundtrip_and_legacy_migration() {
+    let mut patch: Patch = serde_json::from_slice(include_bytes!(
+        "../examples/soundbank/synth/patches/original/bass.json"
+    )).unwrap();
+    for selected_external in [false, true] {
+        for enabled in [false, true] {
+            patch.external_filter = selected_external;
+            patch.filter_config.enabled = enabled;
+            patch.filter_config.cutoff_frequency = 1234;
+            patch.external_filter_config = None;
+            let mut buffer = [0; 512];
+            let bytes = postcard::to_slice(&patch, &mut buffer).unwrap();
+            let legacy = Patch::from_postcard(&bytes[..bytes.len() - 1]).unwrap();
+            let (internal, external) = legacy.filter_configs();
+            assert_eq!(internal.enabled, enabled && !selected_external);
+            assert_eq!(external.enabled, enabled && selected_external);
+            let mut json = serde_json::to_value(&patch).unwrap();
+            json.as_object_mut().unwrap().remove("external_filter_config");
+            let json: Patch = serde_json::from_value(json).unwrap();
+            let (json_internal, json_external) = json.filter_configs();
+            assert_eq!(json_internal.enabled, internal.enabled);
+            assert_eq!(json_external.enabled, external.enabled);
+        }
+    }
+
+    patch.normalize_filter_configs();
+    patch.filter_config.enabled = true;
+    patch.filter_config.cutoff_frequency = 2345;
+    let external = patch.external_filter_config.as_mut().unwrap();
+    external.enabled = true;
+    external.cutoff_frequency = 8765;
+    external.kind_of_filter = KindOfFilter::HighShelf;
+    external.slope = FilterSlope::Db24;
+    let json: Patch = serde_json::from_str(&serde_json::to_string(&patch).unwrap()).unwrap();
+    let mut buffer = [0; 512];
+    let bytes = postcard::to_slice(&patch, &mut buffer).unwrap();
+    let binary = Patch::from_postcard(bytes).unwrap();
+    for decoded in [json, binary] {
+        assert!(decoded.filter_config.enabled);
+        assert_eq!(decoded.filter_config.cutoff_frequency, 2345);
+        let external = decoded.external_filter_config.unwrap();
+        assert!(external.enabled);
+        assert_eq!(external.cutoff_frequency, 8765);
+        assert!(matches!(external.kind_of_filter, KindOfFilter::HighShelf));
+        assert!(matches!(external.slope, FilterSlope::Db24));
+    }
+    for cut in 1..=5 {
+        assert!(Patch::from_postcard(&bytes[..bytes.len() - cut]).is_err());
+    }
+}
+
+#[test]
+fn legacy_external_filter_migrates_and_both_filters_remain_independent() {
     let mut patch: Patch = serde_json::from_slice(include_bytes!(
         "../examples/soundbank/synth/patches/original/bass.json"
     ))
@@ -262,8 +346,9 @@ fn loading_filter_source_restores_routing_and_enabled_state() {
     assert!(synth.control().lfo_filter_cutoff().is_some());
     let saved = synth.control().get_current_patch();
     assert!(saved.external_filter);
-    assert!(saved.filter_config.enabled);
-    assert_eq!(saved.filter_config.cutoff_frequency, 1234);
+    assert!(!saved.filter_config.enabled);
+    assert!(saved.external_filter_config.unwrap().enabled);
+    assert_eq!(saved.external_filter_config.unwrap().cutoff_frequency, 1234);
 
     let mut encoded = [0; 512];
     let bytes = postcard::to_slice(&saved, &mut encoded).unwrap();
@@ -271,26 +356,22 @@ fn loading_filter_source_restores_routing_and_enabled_state() {
     assert!(synth.control().replace_stored_patch(0, restored));
     synth.control().set_external_filter(false);
     synth.control().toggle_filter();
+    assert!(synth.control().filter_config(false).enabled);
+    assert!(synth.control().filter_config(true).enabled);
     synth.load_patch(0);
     let loaded = synth.control().get_current_patch();
     assert!(loaded.external_filter);
-    assert!(loaded.filter_config.enabled);
+    assert!(!loaded.filter_config.enabled);
+    assert!(loaded.external_filter_config.unwrap().enabled);
     synth.control().toggle_filter();
     synth.clock_and_output();
     assert!(synth.control().lfo_filter_cutoff().is_none());
 
-    let mut internal = synth.control().get_current_patch();
-    internal.external_filter = false;
-    assert!(synth.control().replace_stored_patch(0, internal));
-    synth.control().set_external_filter(true);
-    synth.control().toggle_filter();
-    synth.load_patch(0);
-    let loaded = synth.control().get_current_patch();
-    assert!(!loaded.external_filter);
-    assert!(!loaded.filter_config.enabled);
+    synth.control().set_external_filter(false);
     synth.control().toggle_filter();
     synth.clock_and_output();
-    assert_ne!(synth.control().filter_settings().1, 1234);
+    assert!(synth.control().lfo_filter_cutoff().is_some());
+    assert_eq!(synth.control().filter_settings().1, 1234);
 }
 
 #[test]

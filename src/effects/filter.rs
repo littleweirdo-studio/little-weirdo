@@ -1,4 +1,4 @@
-//! Low, high, band, and notch filters.
+//! Low, high, band, notch, and shelving filters.
 use crate::{effects::Effect, math::fixed_mul};
 use alloc::{collections::TryReserveError, vec::Vec};
 use serde::{Deserialize, Serialize};
@@ -24,15 +24,30 @@ pub enum KindOfFilter {
     High,
     Band,
     Notch,
+    /// Boost or cut low frequencies using the resonance field as shelf gain.
+    LowShelf,
+    /// Boost or cut high frequencies using the resonance field as shelf gain.
+    HighShelf,
+}
+
+/// Interpret the normalized resonance control as a shelf gain in whole decibels.
+pub fn shelf_gain_db(control: u16) -> i8 {
+    ((u32::from(control) * 24 + 32_767) / 65_535) as i8 - 12
+}
+
+/// Encode a shelf gain in the normalized resonance control, clamping to -12..=12 dB.
+pub fn shelf_gain_control(gain_db: i8) -> u16 {
+    let step = i32::from(gain_db.clamp(-12, 12)) + 12;
+    ((step * 65_535 + 12) / 24) as u16
 }
 
 /// Filter roll-off steepness.
 #[derive(Copy, Clone, Serialize, Deserialize, Default)]
 pub enum FilterSlope {
-    /// One two-pole filter section (12 dB/octave).
+    /// One state-variable section, or two first-order shelf sections.
     #[default]
     Db12,
-    /// Two cascaded two-pole filter sections (24 dB/octave).
+    /// Two state-variable sections, or four first-order shelf sections.
     Db24,
 }
 
@@ -40,6 +55,7 @@ pub enum FilterSlope {
 #[derive(Copy, Clone, Serialize, Deserialize)]
 pub struct FilterConfig {
     pub cutoff_frequency: u16,
+    /// Resonance, or normalized -12..=12 dB gain for shelving filters.
     pub resonance: u16,
     pub kind_of_filter: KindOfFilter,
     pub enabled: bool,
@@ -48,13 +64,15 @@ pub struct FilterConfig {
     pub slope: FilterSlope,
 }
 
-/// Digital filter implementation using fixed-point state-variable sections.
+/// Digital filter using fixed-point state-variable and shelf sections.
 pub struct Filter {
     pub config: FilterConfig,
     stages: [FilterStage; 2],
     coefficient_cache: Vec<CacheEntry>,
     cached_resonance: Option<u16>,
     cached_damping: i64,
+    shelf_stages: [ShelfStage; 4],
+    cached_shelf_gain: Option<(i8, u8, u64)>,
 }
 
 impl Effect for Filter {
@@ -76,6 +94,8 @@ impl Filter {
             coefficient_cache: Vec::new(),
             cached_resonance: None,
             cached_damping: 0,
+            shelf_stages: [ShelfStage::default(); 4],
+            cached_shelf_gain: None,
         };
         filter.prepare_filter();
         filter
@@ -83,6 +103,15 @@ impl Filter {
 
     /// Update filter configuration and recompute parameters.
     pub fn reload(&mut self, config: FilterConfig) {
+        if core::mem::discriminant(&self.config.kind_of_filter)
+            != core::mem::discriminant(&config.kind_of_filter)
+            || matches!(
+                (self.config.slope, config.slope),
+                (FilterSlope::Db12, FilterSlope::Db24)
+            )
+        {
+            self.shelf_stages = [ShelfStage::default(); 4];
+        }
         self.config = config;
         self.prepare_filter();
     }
@@ -113,6 +142,37 @@ impl Filter {
     }
 
     fn prepare_filter(&mut self) {
+        if matches!(
+            self.config.kind_of_filter,
+            KindOfFilter::LowShelf | KindOfFilter::HighShelf
+        ) {
+            let gain_db = shelf_gain_db(self.config.resonance);
+            let sections = match self.config.slope {
+                FilterSlope::Db12 => 2,
+                FilterSlope::Db24 => 4,
+            };
+            let stage_gain = match self.cached_shelf_gain {
+                Some((cached_gain, cached_sections, gain))
+                    if cached_gain == gain_db && cached_sections == sections =>
+                {
+                    gain
+                }
+                _ => {
+                    let gain = u64::from(DB_GAIN_Q16[(gain_db + 12) as usize]);
+                    let mut gain = (gain << 16).isqrt();
+                    if sections == 4 {
+                        gain = (gain << 16).isqrt();
+                    }
+                    self.cached_shelf_gain = Some((gain_db, sections, gain));
+                    gain
+                }
+            };
+            let coefficients = shelf_coefficients(self.config, stage_gain);
+            for stage in &mut self.shelf_stages {
+                stage.coefficients = coefficients;
+            }
+            return;
+        }
         if self.coefficient_cache.is_empty() {
             let damping = Self::calculate_damping(self.config.resonance);
             let (a1, a2, a3) = Self::calculate_coefficients(self.config.cutoff_frequency, damping);
@@ -184,6 +244,20 @@ impl Filter {
     }
 
     fn filter(&mut self, sample: i16) -> i16 {
+        if matches!(
+            self.config.kind_of_filter,
+            KindOfFilter::LowShelf | KindOfFilter::HighShelf
+        ) {
+            let sections = match self.config.slope {
+                FilterSlope::Db12 => 2,
+                FilterSlope::Db24 => 4,
+            };
+            let mut output = i64::from(sample) << 16;
+            for stage in self.shelf_stages.iter_mut().take(sections) {
+                output = stage.process(output);
+            }
+            return (output >> 16).clamp(i64::from(i16::MIN), i64::from(i16::MAX)) as i16;
+        }
         let sections = match self.config.slope {
             FilterSlope::Db12 => 1,
             FilterSlope::Db24 => 2,
@@ -226,7 +300,74 @@ impl FilterStage {
             KindOfFilter::High => high,
             KindOfFilter::Band => v1,
             KindOfFilter::Notch => high.saturating_add(v2),
+            KindOfFilter::LowShelf | KindOfFilter::HighShelf => {
+                unreachable!("shelf filters use shelf stages")
+            }
         }
+    }
+}
+
+// Q30 coefficients and Q16 sample state retain precision at low cutoff.
+const SHELF_ONE: i64 = 1 << 30;
+const DB_GAIN_Q16: [u32; 25] = [
+    16462, 18471, 20724, 23253, 26090, 29274, 32846, 36854, 41350, 46396, 52057, 58409,
+    65536, 73533, 82505, 92572, 103868, 116541, 130762, 146717, 164619, 184706, 207243,
+    232531, 260904,
+];
+
+fn shelf_coefficients(config: FilterConfig, stage_gain: u64) -> [i64; 3] {
+    if config.cutoff_frequency == 0 {
+        return [
+            match config.kind_of_filter {
+                KindOfFilter::LowShelf => SHELF_ONE,
+                KindOfFilter::HighShelf => (stage_gain as i64) << 14,
+                _ => unreachable!("only shelf filters have shelf coefficients"),
+            },
+            0,
+            0,
+        ];
+    }
+    let g = i64::from(config.cutoff_frequency) * SHELF_ONE / i64::from(u16::MAX);
+    let scaled_g = (g * stage_gain as i64) >> 16;
+    let gain = (stage_gain as i64) << 14;
+    let denominator = SHELF_ONE + g;
+    let (b0, b1) = match config.kind_of_filter {
+        KindOfFilter::LowShelf => (SHELF_ONE + scaled_g, scaled_g - SHELF_ONE),
+        KindOfFilter::HighShelf => (gain + g, g - gain),
+        _ => unreachable!("only shelf filters have shelf coefficients"),
+    };
+    [
+        b0 * SHELF_ONE / denominator,
+        b1 * SHELF_ONE / denominator,
+        (SHELF_ONE - g) * SHELF_ONE / denominator,
+    ]
+}
+
+fn shelf_mul(coefficient: i64, value: i64) -> i64 {
+    if let Some(product) = coefficient.checked_mul(value) {
+        product >> 30
+    } else {
+        ((i128::from(coefficient) * i128::from(value)) >> 30)
+            .clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct ShelfStage {
+    coefficients: [i64; 3],
+    previous_input: i64,
+    previous_output: i64,
+}
+
+impl ShelfStage {
+    fn process(&mut self, input: i64) -> i64 {
+        let [b0, b1, a1] = self.coefficients;
+        let output = shelf_mul(b0, input)
+            .saturating_add(shelf_mul(b1, self.previous_input))
+            .saturating_add(shelf_mul(a1, self.previous_output));
+        self.previous_input = input;
+        self.previous_output = output;
+        output
     }
 }
 
