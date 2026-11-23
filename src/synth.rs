@@ -44,6 +44,8 @@ pub struct Synth {
     sample_rate: u16,
     /// Array of waveform oscillators for generating sounds
     voices: [waveform_oscillator::WaveformOscillator; AMOUNT_OF_VOICES],
+    /// Oscillator settings retained while odd voices act as FM modulators.
+    non_fm_voices: [waveform_oscillator::WaveformOscillatorConfig; AMOUNT_OF_VOICES],
     /// Per-voice velocity tracking to prevent release cutoffs
     voice_velocities: [u8; AMOUNT_OF_VOICES],
     voice_pitch_valid: [bool; AMOUNT_OF_VOICES],
@@ -137,6 +139,7 @@ impl Synth {
             patch_name: patch.name.clone(),
             sample_rate,
             voices: Synth::init_voices(sample_rate, patch, Arc::clone(&waveforms)),
+            non_fm_voices: patch.voices,
             fm_config: patch.fm_config,
             envelops: Synth::init_envs(sample_rate, patch),
             lfo: Synth::init_lfos(sample_rate, patch, Arc::clone(&waveforms)),
@@ -155,7 +158,11 @@ impl Synth {
             external_filter: patch.external_filter,
             internal_filter_config: internal_filter,
             external_filter_config,
-            mode: patch.synth_config.mode,
+            mode: if patch.fm_config.enabled {
+                SynthMode::QuadPoly
+            } else {
+                patch.synth_config.mode
+            },
             patches,
             waveform_count: waveforms.len(),
         }
@@ -267,8 +274,13 @@ impl Synth {
     pub fn load_patch(&mut self, patch_selected: u8) {
         let patch = self.patches.get_patches_reference(patch_selected);
         self.patch_name = patch.name.clone();
-        self.mode = patch.synth_config.mode;
+        self.mode = if patch.fm_config.enabled {
+            SynthMode::QuadPoly
+        } else {
+            patch.synth_config.mode
+        };
         self.fm_config = patch.fm_config;
+        self.non_fm_voices = patch.voices;
         self.external_filter = patch.external_filter;
         self.digital_gain = patch.digital_gain;
         self.lfo_filter_cutoff = None;
@@ -393,7 +405,10 @@ impl Synth {
             }
             *voice_output = self
                 .mixer
-                .apply_voice_gain(*voice_output, self.mixer.config.gain_voices[i]);
+                .apply_voice_gain(
+                    *voice_output,
+                    self.mixer.config.gain_voices[if self.fm_config.enabled { 0 } else { i }],
+                );
             voice_mix += *voice_output as i32;
         }
         mono_sound = voice_mix.clamp(i16::MIN as i32, i16::MAX as i32) as i16;

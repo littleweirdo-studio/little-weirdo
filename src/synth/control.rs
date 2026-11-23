@@ -97,6 +97,154 @@ mod mode_tests {
     use crate::synth::noise::NoiseKind;
 
     #[test]
+    fn fm_toggle_preserves_voice_settings_and_round_trips_patches() {
+        let mut patch: Patch = serde_json::from_slice(include_bytes!(
+            "../../examples/soundbank/synth/patches/original/bass.json"
+        )).unwrap();
+        patch.synth_config.mode = SynthMode::BiPoly;
+        patch.fm_config.enabled = false;
+        patch.fm_config.carrier_waveform = 1;
+        patch.fm_config.modulator_waveform = 0;
+        for (i, voice) in patch.voices.iter_mut().enumerate() {
+            voice.soundbank_index = (i % 2) as u8;
+            voice.detune = i as i8;
+        }
+        let mut patches = BoxedPatches::new();
+        patches.add(BoxedPatch::new(patch));
+        let mut waveforms = BoxedWaveforms::new();
+        for _ in 0..2 {
+            waveforms.add(BoxedWaveform::new(include_bytes!(
+                "../../examples/soundbank/synth/waveforms/src/000_sample.raw"
+            )));
+        }
+        let mut synth = Synth::new(44_100, 0, Arc::new(patches), Arc::new(waveforms));
+        synth.note_on(60, 127);
+        synth.control().set_fm_enabled(true);
+        assert_eq!(synth.active_note, [0; 8]);
+        assert_eq!(synth.control().get_current_patch().synth_config.mode, SynthMode::QuadPoly);
+        for i in 0..8 {
+            assert_eq!(synth.voices[i].config.soundbank_index, if i % 2 == 0 { 1 } else { 0 });
+        }
+        synth.control().set_voices_detune(VoiceGroup::All, 8);
+        synth.control().change_voices(VoiceGroup::All, 0);
+        let saved = synth.control().get_current_patch();
+        assert!(saved.fm_config.enabled);
+        assert_eq!(saved.fm_config.carrier_waveform, 0);
+        for i in 0..8 {
+            assert_eq!(saved.voices[i].soundbank_index, (i % 2) as u8);
+            assert_eq!(saved.voices[i].detune, if i % 2 == 0 { 8 } else { i as i8 });
+        }
+        let mut bytes = [0; 1024];
+        let encoded = postcard::to_slice(&saved, &mut bytes).unwrap();
+        let restored: Patch = postcard::from_bytes(encoded).unwrap();
+        assert!(synth.control().replace_stored_patch(0, restored));
+        synth.note_on(64, 127);
+        synth.control().set_fm_enabled(false);
+        assert_eq!(synth.active_note, [0; 8]);
+        assert_eq!(synth.control().get_current_patch().synth_config.mode, SynthMode::QuadPoly);
+        for i in 0..8 {
+            assert_eq!(synth.voices[i].config.soundbank_index, (i % 2) as u8);
+            assert_eq!(synth.voices[i].config.detune, if i % 2 == 0 { 8 } else { i as i8 });
+        }
+        synth.load_patch(0);
+        assert!(synth.control().fm_settings().0);
+        assert_eq!(synth.control().fm_carrier_waveform(), 0);
+        synth.control().set_fm_enabled(false);
+        for i in 0..8 {
+            assert_eq!(synth.voices[i].config.soundbank_index, (i % 2) as u8);
+            assert_eq!(synth.voices[i].config.detune, if i % 2 == 0 { 8 } else { i as i8 });
+        }
+    }
+
+    #[test]
+    fn legacy_fm_patch_modes_are_normalized_on_creation_and_load() {
+        let mut patch: Patch = serde_json::from_slice(include_bytes!(
+            "../../examples/soundbank/synth/patches/original/bass.json"
+        )).unwrap();
+        patch.fm_config.enabled = true;
+        patch.synth_config.mode = SynthMode::OctoPoly;
+        let mut patches = BoxedPatches::new();
+        patches.add(BoxedPatch::new(patch));
+        let mut waveforms = BoxedWaveforms::new();
+        waveforms.add(BoxedWaveform::new(include_bytes!(
+            "../../examples/soundbank/synth/waveforms/src/000_sample.raw"
+        )));
+        let mut synth = Synth::new(44_100, 0, Arc::new(patches), Arc::new(waveforms));
+        assert_eq!(synth.control().get_current_patch().synth_config.mode, SynthMode::QuadPoly);
+        synth.load_patch(0);
+        assert_eq!(synth.control().get_current_patch().synth_config.mode, SynthMode::QuadPoly);
+    }
+
+    #[test]
+    fn fm_toggle_plays_all_four_notes_with_a_single_voice_patch() {
+        let mut patch: Patch = serde_json::from_slice(include_bytes!(
+            "../../examples/soundbank/synth/patches/original/bass.json"
+        )).unwrap();
+        patch.fm_config.enabled = false;
+        patch.flanger_config.enabled = false;
+        for lfo in &mut patch.lfos {
+            lfo.soundbank_index = 0;
+        }
+        let original_gains = patch.mixer_config.gain_voices;
+        let mut patches = BoxedPatches::new();
+        patches.add(BoxedPatch::new(patch));
+        let mut waveforms = BoxedWaveforms::new();
+        waveforms.add(BoxedWaveform::new(include_bytes!(
+            "../../examples/soundbank/synth/waveforms/src/000_sample.raw"
+        )));
+        let mut synth = Synth::new(44_100, 0, Arc::new(patches), Arc::new(waveforms));
+        synth.control().set_fm_enabled(true);
+        for note in 60..64 {
+            synth.note_on(note, 127);
+        }
+        let velocities = synth.voice_velocities;
+        for carrier in (0..8).step_by(2) {
+            synth.voice_velocities.fill(0);
+            synth.voice_velocities[carrier] = velocities[carrier];
+            assert!((0..4000).any(|_| synth.clock_and_output() != [0, 0]), "carrier {carrier} is silent");
+        }
+        synth.control().set_fm_enabled(false);
+        assert_eq!(synth.control().get_current_patch().mixer_config.gain_voices, original_gains);
+    }
+
+    #[test]
+    fn fm_ratio_and_depth_controls_change_the_rendered_sound() {
+        let mut patch: Patch = serde_json::from_slice(include_bytes!(
+            "../../examples/soundbank/synth/patches/original/bass.json"
+        )).unwrap();
+        patch.flanger_config.enabled = false;
+        for lfo in &mut patch.lfos {
+            lfo.soundbank_index = 0;
+        }
+        let mut patches = BoxedPatches::new();
+        patches.add(BoxedPatch::new(patch));
+        let mut waveforms = BoxedWaveforms::new();
+        waveforms.add(BoxedWaveform::new(include_bytes!(
+            "../../examples/soundbank/synth/waveforms/src/000_sample.raw"
+        )));
+        let patches = Arc::new(patches);
+        let waveforms = Arc::new(waveforms);
+        let mut original = Synth::new(44_100, 0, Arc::clone(&patches), Arc::clone(&waveforms));
+        let mut ratio = Synth::new(44_100, 0, Arc::clone(&patches), Arc::clone(&waveforms));
+        let mut depth = Synth::new(44_100, 0, patches, waveforms);
+        for synth in [&mut original, &mut ratio, &mut depth] {
+            synth.control().set_fm_enabled(true);
+            synth.note_on(60, 127);
+        }
+        ratio.control().adjust_fm_modulator_ratio(true);
+        depth.control().adjust_fm_modulation_depth(true);
+        let mut ratio_differs = false;
+        let mut depth_differs = false;
+        for _ in 0..4000 {
+            let sample = original.clock_and_output();
+            ratio_differs |= sample != ratio.clock_and_output();
+            depth_differs |= sample != depth.clock_and_output();
+        }
+        assert!(ratio_differs);
+        assert!(depth_differs);
+    }
+
+    #[test]
     fn quad_envelopes_split_shared_routes_without_losing_held_notes_or_patch_values() {
         let mut patch: Patch = serde_json::from_slice(include_bytes!(
             "../../examples/soundbank/synth/patches/original/bass.json"
@@ -570,12 +718,13 @@ mod mode_tests {
         synth.load_patch(0);
         for mode in [SynthMode::Mono, SynthMode::BiPoly, SynthMode::QuadPoly, SynthMode::OctoPoly] {
             synth.control().set_mode(mode);
+            assert_eq!(synth.control().get_current_patch().synth_config.mode, SynthMode::QuadPoly);
             for note in 60..68 {
                 synth.note_on(note, 127);
             }
             assert_eq!(
                 synth.active_note.iter().filter(|note| **note != 0).count(),
-                mode.max_active_notes().min(4)
+                4
             );
             synth.all_note_off();
         }
@@ -599,16 +748,17 @@ impl<'a> SynthControl<'a> {
     pub fn get_current_patch(&mut self) -> Patch {
         Patch {
             name: self.synth.patch_name.clone(),
-            voices: [
-                self.synth.voices[0].config,
-                self.synth.voices[1].config,
-                self.synth.voices[2].config,
-                self.synth.voices[3].config,
-                self.synth.voices[4].config,
-                self.synth.voices[5].config,
-                self.synth.voices[6].config,
-                self.synth.voices[7].config,
-            ],
+            voices: core::array::from_fn(|i| {
+                if self.synth.fm_config.enabled && i % 2 == 1 {
+                    self.synth.non_fm_voices[i]
+                } else {
+                    let mut voice = self.synth.voices[i].config;
+                    if self.synth.fm_config.enabled {
+                        voice.soundbank_index = self.synth.non_fm_voices[i].soundbank_index;
+                    }
+                    voice
+                }
+            }),
             envelops: [
                 self.synth.envelops[0].configuration,
                 self.synth.envelops[1].configuration,
@@ -646,9 +796,9 @@ impl<'a> SynthControl<'a> {
         }
     }
 
-    /// Changes voice allocation, stopping any active notes when the mode changes.
+    /// Changes voice allocation, stopping active notes. FM always uses QuadPoly.
     pub fn set_mode(&mut self, mode: SynthMode) {
-        if self.synth.mode != mode {
+        if !self.synth.fm_config.enabled && self.synth.mode != mode {
             self.synth.all_note_off();
             self.synth.mode = mode;
         }
@@ -667,8 +817,15 @@ impl<'a> SynthControl<'a> {
         self.change_voices(VoiceGroup::All, voice_id);
     }
 
-    /// Change the waveform of the selected oscillator group.
+    /// Change the waveform of the selected oscillator group, or all FM carriers.
     pub fn change_voices(&mut self, group: VoiceGroup, voice_id: u8) {
+        if self.synth.fm_config.enabled {
+            self.synth.fm_config.carrier_waveform = voice_id;
+            for voice in self.synth.voices.iter_mut().step_by(2) {
+                voice.change_waveform(voice_id);
+            }
+            return;
+        }
         for i in 0..AMOUNT_OF_VOICES {
             if !group.contains(i) || (self.synth.fm_config.enabled && i % 2 == 1) {
                 continue;
@@ -1145,8 +1302,29 @@ impl<'a> SynthControl<'a> {
         )
     }
 
+    /// Enable or disable FM, stopping active notes and retaining non-FM oscillator settings.
+    /// Enabling FM selects QuadPoly; disabling it leaves QuadPoly selected.
     pub fn set_fm_enabled(&mut self, enabled: bool) {
+        if self.synth.fm_config.enabled == enabled {
+            return;
+        }
+        let voices = self.get_current_patch().voices;
+        self.synth.all_note_off();
+        self.synth.non_fm_voices = voices;
         self.synth.fm_config.enabled = enabled;
+        if enabled {
+            self.synth.mode = SynthMode::QuadPoly;
+        }
+        for (index, voice) in self.synth.voices.iter_mut().enumerate() {
+            let config = if enabled && index % 2 == 1 {
+                Synth::fm_modulator_config(self.synth.fm_config)
+            } else if enabled {
+                Synth::fm_carrier_config(self.synth.fm_config, voices[index])
+            } else {
+                voices[index]
+            };
+            voice.reload(config);
+        }
     }
 
     pub fn adjust_fm_modulator_waveform(&mut self, clockwise: bool) {
