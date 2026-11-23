@@ -168,7 +168,9 @@ impl Synth {
     ) -> [envelope::EnvelopeGenerator; AMOUNT_OF_VOICES] {
         let envelops: [envelope::EnvelopeGenerator; AMOUNT_OF_VOICES] =
             array_init::array_init(|i: usize| {
-                envelope::EnvelopeGenerator::new(patch.envelops[i], sample_rate)
+                let mut envelope = envelope::EnvelopeGenerator::new(patch.envelops[i], sample_rate);
+                envelope.reversed = patch.reversed_envelopes & (1 << i) != 0;
+                envelope
             });
         envelops
     }
@@ -286,6 +288,7 @@ impl Synth {
             };
             self.voices[i].reload(config);
             self.envelops[i].reload(patch.envelops[i]);
+            self.envelops[i].reversed = patch.reversed_envelopes & (1 << i) != 0;
         }
         for i in 0..self.lfo.len() {
             self.lfo[i].reload_lfo(patch.lfos[i]);

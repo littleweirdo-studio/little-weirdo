@@ -64,12 +64,12 @@ fn digital_gain_roundtrips_and_legacy_postcard_defaults_to_unity() {
         patch.external_filter = external;
         let mut buffer = [0; 512];
         let bytes = postcard::to_slice(&patch, &mut buffer).unwrap();
-        let old_with_filter = &bytes[..bytes.len() - 2];
+        let old_with_filter = &bytes[..bytes.len() - 3];
         let decoded = Patch::from_postcard(old_with_filter).unwrap();
         assert_eq!(decoded.digital_gain, 100);
         assert_eq!(decoded.external_filter, external);
         if !external {
-            let old_without_filter = &bytes[..bytes.len() - 3];
+            let old_without_filter = &bytes[..bytes.len() - 4];
             let decoded = Patch::from_postcard(old_without_filter).unwrap();
             assert_eq!(decoded.digital_gain, 100);
             assert!(!decoded.external_filter);
@@ -79,7 +79,7 @@ fn digital_gain_roundtrips_and_legacy_postcard_defaults_to_unity() {
     patch.digital_gain = 300;
     let mut buffer = [0; 512];
     let bytes = postcard::to_slice(&patch, &mut buffer).unwrap();
-    assert!(Patch::from_postcard(&bytes[..bytes.len() - 2]).is_err());
+    assert!(Patch::from_postcard(&bytes[..bytes.len() - 3]).is_err());
 }
 
 #[test]
@@ -280,7 +280,7 @@ fn independent_filter_settings_roundtrip_and_legacy_migration() {
             patch.external_filter_config = None;
             let mut buffer = [0; 512];
             let bytes = postcard::to_slice(&patch, &mut buffer).unwrap();
-            let legacy = Patch::from_postcard(&bytes[..bytes.len() - 1]).unwrap();
+            let legacy = Patch::from_postcard(&bytes[..bytes.len() - 2]).unwrap();
             let (internal, external) = legacy.filter_configs();
             assert_eq!(internal.enabled, enabled && !selected_external);
             assert_eq!(external.enabled, enabled && selected_external);
@@ -314,7 +314,7 @@ fn independent_filter_settings_roundtrip_and_legacy_migration() {
         assert!(matches!(external.kind_of_filter, KindOfFilter::HighShelf));
         assert!(matches!(external.slope, FilterSlope::Db24));
     }
-    for cut in 1..=5 {
+    for cut in 2..=6 {
         assert!(Patch::from_postcard(&bytes[..bytes.len() - cut]).is_err());
     }
 }

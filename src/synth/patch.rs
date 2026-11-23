@@ -112,6 +112,53 @@ pub struct Patch {
     /// External filter settings. Missing in legacy patches that used one filter.
     #[serde(default)]
     pub external_filter_config: Option<FilterConfig>,
+    /// Bit mask of envelopes with inverted ADSR output.
+    #[serde(default)]
+    pub reversed_envelopes: u8,
+}
+
+#[derive(Deserialize)]
+struct LegacyPatch {
+    name: String,
+    voices: [WaveformOscillatorConfig; AMOUNT_OF_VOICES],
+    envelops: [EnvelopConfiguration; AMOUNT_OF_VOICES],
+    lfos: [WaveformLFOConfig; AMOUNT_OF_VOICES / 2],
+    filter_config: FilterConfig,
+    mixer_config: MixerConfiguration,
+    overdrive_config: OverdriveConfiguration,
+    bitcrunch_config: BitcrunchConfiguration,
+    delay_config: DelayConfiguration,
+    routering_config: RoutingConfiguration,
+    synth_config: SynthConfiguration,
+    flanger_config: FlangerConfiguration,
+    fm_config: FmConfiguration,
+    external_filter: bool,
+    digital_gain: u16,
+    external_filter_config: Option<FilterConfig>,
+}
+
+impl From<LegacyPatch> for Patch {
+    fn from(patch: LegacyPatch) -> Self {
+        Self {
+            name: patch.name,
+            voices: patch.voices,
+            envelops: patch.envelops,
+            lfos: patch.lfos,
+            filter_config: patch.filter_config,
+            mixer_config: patch.mixer_config,
+            overdrive_config: patch.overdrive_config,
+            bitcrunch_config: patch.bitcrunch_config,
+            delay_config: patch.delay_config,
+            routering_config: patch.routering_config,
+            synth_config: patch.synth_config,
+            flanger_config: patch.flanger_config,
+            fm_config: patch.fm_config,
+            external_filter: patch.external_filter,
+            digital_gain: patch.digital_gain,
+            external_filter_config: patch.external_filter_config,
+            reversed_envelopes: 0,
+        }
+    }
 }
 
 fn default_digital_gain() -> u16 {
@@ -144,20 +191,21 @@ impl Patch {
     pub fn from_postcard(bytes: &[u8]) -> Result<Self, postcard::Error> {
         match postcard::from_bytes(bytes) {
             Err(error @ postcard::Error::DeserializeUnexpectedEnd) => {
-                for (suffix, require_default_gain, require_internal) in [
-                    (&[0][..], false, false),
-                    (&[100, 0][..], true, false),
-                    (&[0, 100, 0][..], true, true),
+                for (suffix, require_no_external, require_default_gain, require_internal) in [
+                    (&[][..], false, false, false),
+                    (&[0][..], true, false, false),
+                    (&[100, 0][..], true, true, false),
+                    (&[0, 100, 0][..], true, true, true),
                 ] {
                     let mut legacy = alloc::vec::Vec::with_capacity(bytes.len() + suffix.len());
                     legacy.extend_from_slice(bytes);
                     legacy.extend_from_slice(suffix);
-                    if let Ok(patch) = postcard::from_bytes::<Self>(&legacy) {
-                        if patch.external_filter_config.is_none()
+                    if let Ok((patch, [])) = postcard::take_from_bytes::<LegacyPatch>(&legacy) {
+                        if (!require_no_external || patch.external_filter_config.is_none())
                             && (!require_default_gain || patch.digital_gain == default_digital_gain())
                             && (!require_internal || !patch.external_filter)
                         {
-                            return Ok(patch);
+                            return Ok(patch.into());
                         }
                     }
                 }

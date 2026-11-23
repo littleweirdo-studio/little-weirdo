@@ -123,9 +123,11 @@ mod mode_tests {
             }
         }
 
+        synth.control().set_group_envelopes_reversed(VoiceGroup::First, true);
         synth.control().change_group_envelopes(VoiceGroup::First, Some(250), None, Some(75), None);
         synth.control().change_group_envelopes(VoiceGroup::Second, None, Some(300), None, Some(25));
         let saved = synth.control().get_current_patch();
+        assert_eq!(saved.reversed_envelopes, 0b0101_0101);
         assert_eq!(saved.routering_config.voices_to_envelop, [0, 1, 2, 3, 4, 5, 6, 7]);
         for i in 0..8 {
             let env = saved.envelops[i];
@@ -134,6 +136,7 @@ mod mode_tests {
             assert_eq!(env.sustain_level, if i % 2 == 0 { 75 } else { 100 });
             assert_eq!(env.release_time, if i % 2 == 0 { 1 } else { 25 });
         }
+        synth.control().set_group_envelopes_reversed(VoiceGroup::First, false);
         synth.note_off(60);
         for _ in 0..1_200 {
             for envelope in &mut synth.envelops {
@@ -160,6 +163,7 @@ mod mode_tests {
         assert!(synth.control().replace_stored_patch(0, restored));
         synth.load_patch(0);
         let loaded = synth.control().get_current_patch();
+        assert_eq!(loaded.reversed_envelopes, saved.reversed_envelopes);
         for i in 0..8 {
             assert_eq!(loaded.envelops[i].attack_time, saved.envelops[i].attack_time);
             assert_eq!(loaded.envelops[i].decay_time, saved.envelops[i].decay_time);
@@ -635,6 +639,10 @@ impl<'a> SynthControl<'a> {
             external_filter: self.synth.external_filter,
             digital_gain: self.synth.digital_gain,
             external_filter_config: Some(self.synth.external_filter_config),
+            reversed_envelopes: self.synth.envelops.iter().enumerate().fold(
+                0,
+                |mask, (index, envelope)| mask | (u8::from(envelope.reversed) << index),
+            ),
         }
     }
 
@@ -794,6 +802,23 @@ impl<'a> SynthControl<'a> {
             self.change_all_envelopes(attack, decay, sustain, release);
             return;
         }
+        self.split_envelope_routes();
+        self.update_envelopes(group, attack, decay, sustain, release);
+    }
+
+    /// Set the envelope output shape for an oscillator group.
+    pub fn set_group_envelopes_reversed(&mut self, group: VoiceGroup, reversed: bool) {
+        if group != VoiceGroup::All {
+            self.split_envelope_routes();
+        }
+        for (index, envelope) in self.synth.envelops.iter_mut().enumerate() {
+            if group.contains(index) {
+                envelope.reversed = reversed;
+            }
+        }
+    }
+
+    fn split_envelope_routes(&mut self) {
         let mut routing = self.synth.router.config;
         if routing
             .voices_to_envelop
@@ -814,7 +839,6 @@ impl<'a> SynthControl<'a> {
             self.synth.envelops = envelopes;
             self.synth.router.reload(routing);
         }
-        self.update_envelopes(group, attack, decay, sustain, release);
     }
 
     fn update_envelopes(

@@ -48,6 +48,8 @@ pub struct EnvelopeGenerator {
     // Configuration
     /// The envelope configuration settings
     pub configuration: EnvelopConfiguration,
+    /// Invert the active ADSR output while keeping idle voices silent.
+    pub reversed: bool,
     // Control
     /// Gate signal state (true = gate open, false = gate closed)
     gate: bool,
@@ -135,7 +137,11 @@ impl EnvelopeGenerator {
         self.cumulative_time_tick += 1;
 
         self.current_output_level = output.min(LEVEL_SCALE);
-        self.current_output_level
+        if self.reversed && self.state != EnvelopeState::Idle {
+            LEVEL_SCALE - self.current_output_level
+        } else {
+            self.current_output_level
+        }
     }
 
     fn sustain_level_fixed(&self) -> u32 {
@@ -146,6 +152,7 @@ impl EnvelopeGenerator {
     pub fn new(envelop: EnvelopConfiguration, sample_rate: u16) -> Self {
         Self {
             configuration: envelop,
+            reversed: false,
             gate: false,
             state: EnvelopeState::Idle,
             cumulative_time_tick: 0,
@@ -247,6 +254,77 @@ impl EnvelopeGenerator {
 mod tests {
     use super::{EnvelopConfiguration, EnvelopeGenerator, LEVEL_SCALE};
     use crate::synth::Clockable;
+
+    #[test]
+    fn reversed_envelope_inverts_active_phases_but_silences_idle() {
+        let config = EnvelopConfiguration {
+            attack_time: 4,
+            decay_time: 4,
+            release_time: 4,
+            sustain_level: 25,
+        };
+        let mut normal = EnvelopeGenerator::new(config, 1_000);
+        let mut reverse = EnvelopeGenerator::new(config, 1_000);
+        reverse.reversed = true;
+        assert_eq!(reverse.clock_fixed(), 0);
+        normal.open_gate();
+        reverse.open_gate();
+        for _ in 0..12 {
+            assert_eq!(normal.clock_fixed() + reverse.clock_fixed(), LEVEL_SCALE);
+        }
+        normal.close_gate();
+        reverse.close_gate();
+        for _ in 0..4 {
+            assert_eq!(normal.clock_fixed() + reverse.clock_fixed(), LEVEL_SCALE);
+        }
+        assert_eq!(normal.clock_fixed(), 0);
+        assert_eq!(reverse.clock_fixed(), 0);
+        assert_eq!(reverse.clock_fixed(), 0);
+    }
+
+    #[test]
+    fn reversed_envelope_retriggers_without_a_level_jump() {
+        let mut envelope = EnvelopeGenerator::new(
+            EnvelopConfiguration {
+                attack_time: 10,
+                decay_time: 0,
+                release_time: 10,
+                sustain_level: 50,
+            },
+            1_000,
+        );
+        envelope.reversed = true;
+        envelope.open_gate();
+        for _ in 0..4 {
+            envelope.clock_fixed();
+        }
+        envelope.close_gate();
+        for _ in 0..4 {
+            envelope.clock_fixed();
+        }
+        let before = LEVEL_SCALE - envelope.current_output_level;
+        envelope.open_gate();
+        assert_eq!(envelope.clock_fixed(), before);
+    }
+
+    #[test]
+    fn mode_switch_applies_to_held_notes_and_zero_release_is_silent() {
+        let config = EnvelopConfiguration {
+            attack_time: 0,
+            decay_time: 0,
+            release_time: 0,
+            sustain_level: 25,
+        };
+        let mut envelope = EnvelopeGenerator::new(config, 1_000);
+        envelope.open_gate();
+        envelope.clock_fixed();
+        envelope.clock_fixed();
+        let normal = envelope.clock_fixed();
+        envelope.reversed = true;
+        assert_eq!(normal + envelope.clock_fixed(), LEVEL_SCALE);
+        envelope.close_gate();
+        assert_eq!(envelope.clock_fixed(), 0);
+    }
 
     #[test]
     fn long_release_advances_smoothly_until_its_exact_endpoint() {
