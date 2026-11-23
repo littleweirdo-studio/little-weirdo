@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use super::Clockable;
 
 const LEVEL_SCALE: u32 = 1 << 16;
+const REVERSE_RAMP_MS: u32 = 5;
 
 fn level_percentage(level: u32) -> u32 {
     (level as u64 * 100 / LEVEL_SCALE as u64) as u32
@@ -62,6 +63,11 @@ pub struct EnvelopeGenerator {
     sample_rate: u16,
     /// Current output level, where 0..LEVEL_SCALE represents 0..100%.
     current_output_level: u32,
+    /// Last audible level and maximum per-sample step for reverse de-clicking.
+    output_level: u32,
+    reverse_ramp_step: u32,
+    previous_reversed: bool,
+    mode_ramping: bool,
     /// Level at which release phase starts
     release_level: u32,
     /// Total time ticks for current phase
@@ -89,7 +95,7 @@ impl EnvelopeGenerator {
         let mut output = 0;
 
         if self.state == EnvelopeState::Idle {
-            return 0;
+            return self.ramp_output(0);
         }
         match self.state {
             EnvelopeState::Attack => {
@@ -137,11 +143,26 @@ impl EnvelopeGenerator {
         self.cumulative_time_tick += 1;
 
         self.current_output_level = output.min(LEVEL_SCALE);
-        if self.reversed && self.state != EnvelopeState::Idle {
+        let target = if self.reversed && self.state != EnvelopeState::Idle {
             LEVEL_SCALE - self.current_output_level
         } else {
             self.current_output_level
+        };
+        self.ramp_output(target)
+    }
+
+    fn ramp_output(&mut self, target: u32) -> u32 {
+        if self.reversed || self.previous_reversed || self.mode_ramping {
+            self.output_level = target.clamp(
+                self.output_level.saturating_sub(self.reverse_ramp_step),
+                self.output_level.saturating_add(self.reverse_ramp_step),
+            );
+            self.mode_ramping = !self.reversed && self.output_level != target;
+        } else {
+            self.output_level = target;
         }
+        self.previous_reversed = self.reversed;
+        self.output_level
     }
 
     fn sustain_level_fixed(&self) -> u32 {
@@ -158,6 +179,11 @@ impl EnvelopeGenerator {
             cumulative_time_tick: 0,
             sample_rate,
             current_output_level: 0,
+            output_level: 0,
+            reverse_ramp_step: LEVEL_SCALE
+                .div_ceil((u32::from(sample_rate) * REVERSE_RAMP_MS / 1000).max(1)),
+            previous_reversed: false,
+            mode_ramping: false,
             release_level: 0,
             cumulative_time_ticks_for_one_phase: 0,
             retrigger_level: 0,
@@ -197,6 +223,9 @@ impl EnvelopeGenerator {
         self.state = EnvelopeState::Idle;
         self.cumulative_time_tick = 0;
         self.current_output_level = 0;
+        self.output_level = 0;
+        self.previous_reversed = false;
+        self.mode_ramping = false;
         self.release_level = 0;
         self.cumulative_time_ticks_for_one_phase = 0;
         self.retrigger_level = 0;
@@ -217,6 +246,9 @@ impl EnvelopeGenerator {
                 self.duration_in_ticks(self.configuration.release_time as u32);
         } else {
             self.state = EnvelopeState::Idle;
+            if self.reversed {
+                self.current_output_level = 0;
+            }
         }
     }
 
@@ -258,9 +290,9 @@ mod tests {
     #[test]
     fn reversed_envelope_inverts_active_phases_but_silences_idle() {
         let config = EnvelopConfiguration {
-            attack_time: 4,
-            decay_time: 4,
-            release_time: 4,
+            attack_time: 100,
+            decay_time: 20,
+            release_time: 20,
             sustain_level: 25,
         };
         let mut normal = EnvelopeGenerator::new(config, 1_000);
@@ -269,16 +301,25 @@ mod tests {
         assert_eq!(reverse.clock_fixed(), 0);
         normal.open_gate();
         reverse.open_gate();
-        for _ in 0..12 {
+        for _ in 0..6 {
+            normal.clock_fixed();
+            reverse.clock_fixed();
+        }
+        for _ in 6..140 {
             assert_eq!(normal.clock_fixed() + reverse.clock_fixed(), LEVEL_SCALE);
         }
         normal.close_gate();
         reverse.close_gate();
-        for _ in 0..4 {
+        for _ in 0..20 {
             assert_eq!(normal.clock_fixed() + reverse.clock_fixed(), LEVEL_SCALE);
         }
         assert_eq!(normal.clock_fixed(), 0);
-        assert_eq!(reverse.clock_fixed(), 0);
+        for _ in 0..5 {
+            let before = reverse.output_level;
+            let level = reverse.clock_fixed();
+            assert!(level <= before);
+            assert!(before - level <= reverse.reverse_ramp_step);
+        }
         assert_eq!(reverse.clock_fixed(), 0);
     }
 
@@ -302,13 +343,13 @@ mod tests {
         for _ in 0..4 {
             envelope.clock_fixed();
         }
-        let before = LEVEL_SCALE - envelope.current_output_level;
+        let before = envelope.output_level;
         envelope.open_gate();
-        assert_eq!(envelope.clock_fixed(), before);
+        assert!(envelope.clock_fixed().abs_diff(before) <= envelope.reverse_ramp_step);
     }
 
     #[test]
-    fn mode_switch_applies_to_held_notes_and_zero_release_is_silent() {
+    fn mode_switch_and_zero_release_are_smoothed() {
         let config = EnvelopConfiguration {
             attack_time: 0,
             decay_time: 0,
@@ -321,9 +362,118 @@ mod tests {
         envelope.clock_fixed();
         let normal = envelope.clock_fixed();
         envelope.reversed = true;
-        assert_eq!(normal + envelope.clock_fixed(), LEVEL_SCALE);
+        let first = envelope.clock_fixed();
+        assert!(first.abs_diff(normal) <= envelope.reverse_ramp_step);
+        for _ in 0..5 {
+            envelope.clock_fixed();
+        }
+        assert_eq!(normal + envelope.output_level, LEVEL_SCALE);
         envelope.close_gate();
+        for _ in 0..5 {
+            let before = envelope.output_level;
+            assert!(envelope.clock_fixed().abs_diff(before) <= envelope.reverse_ramp_step);
+        }
         assert_eq!(envelope.clock_fixed(), 0);
+    }
+
+    #[test]
+    fn reverse_note_edges_ramp_with_the_sample_rate() {
+        for sample_rate in [1_000, 44_100, 48_000] {
+            let mut envelope = EnvelopeGenerator::new(
+                EnvelopConfiguration {
+                    attack_time: 1_000,
+                    decay_time: 0,
+                    release_time: 0,
+                    sustain_level: 0,
+                },
+                sample_rate,
+            );
+            envelope.reversed = true;
+            envelope.open_gate();
+            let ramp_ticks = u32::from(sample_rate) * 5 / 1000;
+            for _ in 0..ramp_ticks {
+                let before = envelope.output_level;
+                let level = envelope.clock_fixed();
+                assert!(level.abs_diff(before) <= envelope.reverse_ramp_step);
+            }
+            assert!(envelope.output_level > LEVEL_SCALE * 99 / 100);
+            envelope.close_gate();
+            for _ in 0..ramp_ticks {
+                let before = envelope.output_level;
+                let level = envelope.clock_fixed();
+                assert!(level <= before);
+                assert!(before - level <= envelope.reverse_ramp_step);
+            }
+            assert_eq!(envelope.clock_fixed(), 0);
+        }
+    }
+
+    #[test]
+    fn switching_back_to_normal_smooths_the_mode_change() {
+        let mut envelope = EnvelopeGenerator::new(
+            EnvelopConfiguration {
+                attack_time: 0,
+                decay_time: 0,
+                release_time: 0,
+                sustain_level: 0,
+            },
+            1_000,
+        );
+        envelope.reversed = true;
+        envelope.open_gate();
+        for _ in 0..8 {
+            envelope.clock_fixed();
+        }
+        assert_eq!(envelope.output_level, LEVEL_SCALE);
+        envelope.reversed = false;
+        for _ in 0..5 {
+            let before = envelope.output_level;
+            assert!(envelope.clock_fixed().abs_diff(before) <= envelope.reverse_ramp_step);
+        }
+        assert_eq!(envelope.clock_fixed(), 0);
+    }
+
+    #[test]
+    fn retrigger_during_reverse_tail_remains_continuous() {
+        let mut envelope = EnvelopeGenerator::new(
+            EnvelopConfiguration {
+                attack_time: 1_000,
+                decay_time: 0,
+                release_time: 0,
+                sustain_level: 0,
+            },
+            1_000,
+        );
+        envelope.reversed = true;
+        envelope.open_gate();
+        for _ in 0..8 {
+            envelope.clock_fixed();
+        }
+        envelope.close_gate();
+        envelope.clock_fixed();
+        envelope.clock_fixed();
+        let before = envelope.output_level;
+        assert!(before > 0);
+        envelope.open_gate();
+        assert!(envelope.clock_fixed().abs_diff(before) <= envelope.reverse_ramp_step);
+    }
+
+    #[test]
+    fn normal_envelope_is_not_ramped_after_loading_a_patch() {
+        let config = EnvelopConfiguration {
+            attack_time: 0,
+            decay_time: 0,
+            release_time: 0,
+            sustain_level: 100,
+        };
+        let mut envelope = EnvelopeGenerator::new(config, 1_000);
+        envelope.reversed = true;
+        envelope.open_gate();
+        envelope.clock_fixed();
+        envelope.reload(config);
+        envelope.reversed = false;
+        envelope.open_gate();
+        assert_eq!(envelope.clock_fixed(), LEVEL_SCALE);
     }
 
     #[test]

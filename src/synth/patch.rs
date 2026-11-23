@@ -112,7 +112,7 @@ pub struct Patch {
     /// External filter settings. Missing in legacy patches that used one filter.
     #[serde(default)]
     pub external_filter_config: Option<FilterConfig>,
-    /// Bit mask of envelopes with inverted ADSR output.
+                /// Bit mask of envelopes with inverted ADSR output.
     #[serde(default)]
     pub reversed_envelopes: u8,
 }
