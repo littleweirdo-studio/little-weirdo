@@ -1,6 +1,7 @@
 //! Envelope shape controls and routing helpers.
 
 use super::{SynthControl, VoiceGroup};
+use crate::synth::envelope::EnvelopeCurve;
 
 impl SynthControl<'_> {
     /// Change the settings of all envelopes
@@ -38,6 +39,18 @@ impl SynthControl<'_> {
         }
         self.split_envelope_routes();
         self.update_envelopes(group, attack, decay, sustain, release);
+    }
+
+    /// Changes the timed envelope curve for a voice group without restarting notes.
+    pub fn set_group_envelope_curve(&mut self, group: VoiceGroup, curve: EnvelopeCurve) {
+        if group != VoiceGroup::All {
+            self.split_envelope_routes();
+        }
+        for (index, envelope) in self.synth.envelops.iter_mut().enumerate() {
+            if group.contains(index) {
+                envelope.set_curve(curve);
+            }
+        }
     }
 
     /// Set the envelope output shape for an oscillator group.

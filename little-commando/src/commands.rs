@@ -134,6 +134,10 @@ fn process_edit(synth: &mut synth::Synth, command: EditCommand) -> bool {
             control.set_group_envelopes_reversed(group, reversed);
             true
         }
+        EditCommand::SetEnvelopeCurve(group, curve) => {
+            control.set_group_envelope_curve(group, curve);
+            true
+        }
         EditCommand::SetEnvelope(group, parameter, value) => {
             let (attack, decay, sustain, release) = match parameter {
                 EnvelopeParameter::Attack => (Some(value), None, None, None),
@@ -258,6 +262,13 @@ mod tests {
                 EditCommand::SetEnvelope(group, EnvelopeParameter::Attack, 250)
             ));
             assert!(edit(&mut synth, EditCommand::VoiceVolume(group, 37)));
+            assert!(edit(
+                &mut synth,
+                EditCommand::SetEnvelopeCurve(
+                    group,
+                    little_weirdo::synth::envelope::EnvelopeCurve::Logarithmic
+                )
+            ));
             let saved = synth.control().get_current_patch();
             for i in 0..8 {
                 assert_eq!(
@@ -271,6 +282,10 @@ mod tests {
                 if expected.contains(&i) {
                     assert_eq!(saved.mixer_config.gain_voices[i], 37);
                 }
+                assert_eq!(
+                    saved.logarithmic_envelopes & (1 << i) != 0,
+                    expected.contains(&i)
+                );
             }
             let json = serde_json::to_string(&saved).unwrap();
             let json_patch: Patch = serde_json::from_str(&json).unwrap();
@@ -281,6 +296,7 @@ mod tests {
             synth.load_patch(0).unwrap();
             let reloaded = synth.control().get_current_patch();
             assert_eq!(reloaded.synth_config.mode, *mode);
+            assert_eq!(reloaded.logarithmic_envelopes, saved.logarithmic_envelopes);
             for i in 0..8 {
                 assert_eq!(
                     reloaded.voices[i].soundbank_index,
@@ -296,6 +312,38 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn envelope_curve_commands_preserve_layers_and_roundtrip() {
+        use little_weirdo::synth::envelope::EnvelopeCurve;
+        let mut initial = patch();
+        initial.synth_config.mode = SynthMode::QuadPoly;
+        initial.logarithmic_envelopes = 0;
+        let mut synth = synth(vec![initial]);
+        assert!(edit(
+            &mut synth,
+            EditCommand::SetEnvelopeCurve(VoiceGroup::First, EnvelopeCurve::Logarithmic)
+        ));
+        let saved = synth.control().get_current_patch();
+        assert_eq!(saved.logarithmic_envelopes, 0b0101_0101);
+        let json = serde_json::to_string(&saved).unwrap();
+        let decoded: Patch = serde_json::from_str(&json).unwrap();
+        let mut buffer = [0; 2048];
+        let bytes = postcard::to_slice(&decoded, &mut buffer).unwrap();
+        let decoded = Patch::from_postcard(bytes).unwrap();
+        assert_eq!(decoded.logarithmic_envelopes, 0b0101_0101);
+        assert!(synth.control().replace_stored_patch(0, decoded));
+        synth.load_patch(0).unwrap();
+        assert_eq!(
+            synth.control().get_current_patch().logarithmic_envelopes,
+            0b0101_0101
+        );
+        assert!(edit(
+            &mut synth,
+            EditCommand::SetEnvelopeCurve(VoiceGroup::All, EnvelopeCurve::Linear)
+        ));
+        assert_eq!(synth.control().get_current_patch().logarithmic_envelopes, 0);
     }
 
     #[test]
@@ -364,6 +412,25 @@ mod tests {
                 EditCommand::ReverseEnvelope(VoiceGroup::All, false)
             ));
             assert_eq!(synth.control().get_current_patch().reversed_envelopes, 0);
+            assert!(edit(
+                &mut synth,
+                EditCommand::SetEnvelopeCurve(
+                    VoiceGroup::All,
+                    little_weirdo::synth::envelope::EnvelopeCurve::Logarithmic
+                )
+            ));
+            assert_eq!(
+                synth.control().get_current_patch().logarithmic_envelopes,
+                u8::MAX
+            );
+            assert!(edit(
+                &mut synth,
+                EditCommand::SetEnvelopeCurve(
+                    VoiceGroup::All,
+                    little_weirdo::synth::envelope::EnvelopeCurve::Linear
+                )
+            ));
+            assert_eq!(synth.control().get_current_patch().logarithmic_envelopes, 0);
         }
     }
 

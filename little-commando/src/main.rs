@@ -6,6 +6,7 @@ use little_weirdo::effects::bitcrunch::BitcrunchConfiguration;
 use little_weirdo::effects::filter::{FilterConfig, FilterSlope};
 use little_weirdo::synth::control::VoiceGroup;
 use little_weirdo::synth::data::patches::{BoxedPatch, BoxedPatches, Patches};
+use little_weirdo::synth::envelope::EnvelopeCurve;
 use little_weirdo::synth::noise::NoiseKind;
 use little_weirdo::synth::patch::{Patch, SynthMode};
 use little_weirdo::synth::sample_voice::{BoxedSample, BoxedSamples};
@@ -101,6 +102,7 @@ enum EditCommand {
     LoadPatch(u8),
     SetEnvelope(VoiceGroup, EnvelopeParameter, u16),
     ReverseEnvelope(VoiceGroup, bool),
+    SetEnvelopeCurve(VoiceGroup, EnvelopeCurve),
     ChangeVoice(VoiceGroup, u8),
     ToggleGlide(VoiceGroup, bool),
     AdjustGlide(VoiceGroup, u8),

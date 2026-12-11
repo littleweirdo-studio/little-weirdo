@@ -138,6 +138,14 @@ impl<'a> SynthControl<'a> {
             digital_gain: self.synth.digital_gain,
             external_filter_config: Some(self.synth.external_filter_config),
             source: self.synth.source,
+            logarithmic_envelopes: self.synth.envelops.iter().enumerate().fold(
+                0,
+                |mask, (index, envelope)| {
+                    mask | (u8::from(
+                        envelope.curve() == super::envelope::EnvelopeCurve::Logarithmic,
+                    ) << index)
+                },
+            ),
             reversed_envelopes: self
                 .synth
                 .envelops

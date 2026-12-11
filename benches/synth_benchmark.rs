@@ -3,7 +3,10 @@ use std::{fs, sync::Arc};
 use criterion::{criterion_group, criterion_main, Criterion};
 use little_weirdo::synth::{
     self,
+    control::VoiceGroup,
     data::waveforms::{BoxedWaveform, BoxedWaveforms},
+    envelope::{EnvelopConfiguration, EnvelopeCurve, EnvelopeGenerator},
+    Clockable,
 };
 
 const SAMPLE_RATE: u16 = 44_100; // Audio sample rate in Hz
@@ -59,6 +62,36 @@ pub fn criterion_benchmark(c: &mut Criterion) {
         "Little Weirdo Synth Clock and Output Patch - Clean - Full Effects - No Filter",
         |b| b.iter(|| synth.clock_and_output()),
     );
+
+    let config = EnvelopConfiguration {
+        attack_time: u16::MAX,
+        decay_time: 0,
+        sustain_level: 100,
+        release_time: 0,
+    };
+    for (name, curve) in [
+        ("Linear", EnvelopeCurve::Linear),
+        ("Logarithmic", EnvelopeCurve::Logarithmic),
+    ] {
+        let mut envelope = EnvelopeGenerator::new(config, SAMPLE_RATE);
+        envelope.set_curve(curve);
+        envelope.open_gate();
+        c.bench_function(&format!("Envelope attack {name}"), |b| {
+            b.iter(|| std::hint::black_box(envelope.clock(None)))
+        });
+        synth.load_patch(0).unwrap();
+        synth.all_note_off();
+        synth
+            .control()
+            .change_all_envelopes(Some(u16::MAX), None, None, None);
+        synth
+            .control()
+            .set_group_envelope_curve(VoiceGroup::All, curve);
+        synth.note_on(60, 100);
+        c.bench_function(&format!("Synth attack {name}"), |b| {
+            b.iter(|| std::hint::black_box(synth.clock_and_output()))
+        });
+    }
 }
 
 criterion_group!(benches, criterion_benchmark);

@@ -8,6 +8,7 @@ use crossterm::event::KeyCode;
 use little_weirdo::effects::filter::{
     FilterSlope, KindOfFilter, shelf_gain_control, shelf_gain_db,
 };
+use little_weirdo::synth::envelope::EnvelopeCurve;
 use little_weirdo::synth::noise::NoiseKind;
 use std::collections::HashSet;
 use std::sync::mpsc;
@@ -218,7 +219,7 @@ pub(crate) fn menu_item_count(menu: Menu) -> usize {
         Menu::Fm => 5,
         Menu::Voices => 9,
         Menu::Effects => 21,
-        Menu::Envelope => 6,
+        Menu::Envelope => 7,
         Menu::Live => 1,
         Menu::Devices => 2,
         Menu::SavePatch => 1,
@@ -419,6 +420,17 @@ fn adjust_envelope_selected(
     if panel.selected == 5 {
         let command = EditCommand::ReverseEnvelope(editor.group(), !editor.reversed_envelope().0);
         return send_edit(panel, audio_tx, command);
+    }
+    if panel.selected == 6 {
+        let curve = match editor.envelope_curve().0 {
+            EnvelopeCurve::Linear => EnvelopeCurve::Logarithmic,
+            EnvelopeCurve::Logarithmic => EnvelopeCurve::Linear,
+        };
+        return send_edit(
+            panel,
+            audio_tx,
+            EditCommand::SetEnvelopeCurve(editor.group(), curve),
+        );
     }
     let (parameter, value) = match panel.selected {
         1 => (
@@ -906,6 +918,34 @@ mod tests {
             ));
             panel.edit_pending = false;
         }
+    }
+
+    #[test]
+    fn curve_toggle_targets_selected_layer_and_respects_routing() {
+        let mut patch = test_support::patch();
+        patch.synth_config.mode = SynthMode::QuadPoly;
+        patch.routering_config.voices_to_envelop = [0, 1, 0, 1, 0, 1, 0, 1];
+        patch.logarithmic_envelopes = 1 << 1;
+        let mut panel = test_support::panel(patch);
+        panel.menu = Menu::Envelope;
+        let (audio_tx, audio_rx) = mpsc::channel();
+        let (device_tx, _) = mpsc::channel();
+        assert_eq!(panel.editor.envelope_curve(), (EnvelopeCurve::Linear, true));
+        panel.editor.step_layer(true);
+        panel.editor.step_layer(true);
+        assert_eq!(
+            panel.editor.envelope_curve(),
+            (EnvelopeCurve::Logarithmic, false)
+        );
+        panel.selected = 6;
+        adjust_selected(&mut panel, &audio_tx, &device_tx, true).unwrap();
+        assert!(matches!(
+            audio_rx.try_recv(),
+            Ok(AudioCommand::Edit(EditCommand::SetEnvelopeCurve(
+                VoiceGroup::Second,
+                EnvelopeCurve::Linear
+            )))
+        ));
     }
 
     #[test]

@@ -5,10 +5,11 @@ use crate::editor::mode_name;
 use crate::input::keyboard_note;
 use crate::{Menu, SynthPanel};
 use little_weirdo::effects::filter::shelf_gain_db;
+use little_weirdo::synth::envelope::{EnvelopConfiguration, EnvelopeCurve};
 use ratatui::style::Stylize;
 use ratatui::widgets::Padding;
 use ratatui::{
-    layout::{Alignment, Constraint, Direction, Layout},
+    layout::{Alignment, Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
     widgets::{Axis, Block, Borders, Chart, Dataset, GraphType, List, ListItem, Paragraph, Tabs},
@@ -23,32 +24,120 @@ fn shown<T: std::fmt::Display>((value, mixed): (T, bool)) -> String {
 }
 
 fn envelope_points(
-    attack: f64,
-    decay: f64,
-    sustain: f64,
-    sustain_end: f64,
-    release_end: f64,
+    config: EnvelopConfiguration,
+    curve: EnvelopeCurve,
     reversed: bool,
-) -> Vec<(f64, f64)> {
+) -> Vec<(u32, u32)> {
+    const SCALE: u32 = 1 << 16;
+    const STEPS: u32 = 32;
+    let attack = u32::from(config.attack_time);
+    let decay = u32::from(config.decay_time);
+    let release = u32::from(config.release_time);
+    let sustain = config.sustain_level.clamp(0, 100) as u32 * SCALE / 100;
+    let sustain_end = attack + decay + (attack + decay + release).max(100);
+    let release_end = sustain_end + release;
+    let mut points = Vec::with_capacity((STEPS as usize + 1) * 3 + 3);
     if reversed {
-        // The synth smooths both note edges; this graph shows the idealized shape.
-        vec![
-            (0.0, 0.0),
-            (0.0, 1.0),
-            (attack, 0.0),
-            (attack + decay, 1.0 - sustain),
-            (sustain_end, 1.0 - sustain),
-            (release_end, 1.0),
-            (release_end, 0.0),
-        ]
+        points.push((0, 0));
+    }
+    for (start_time, duration, start_level, end_level) in [
+        (0, attack, 0, SCALE),
+        (attack, decay, SCALE, sustain),
+        (sustain_end, release, sustain, 0),
+    ] {
+        if start_time == sustain_end {
+            points.push((
+                sustain_end,
+                if reversed { SCALE - sustain } else { sustain },
+            ));
+        }
+        for step in 0..=STEPS {
+            let progress = curve.shape_q16(step * SCALE / STEPS);
+            let change = (u64::from(start_level.abs_diff(end_level)) * u64::from(progress)
+                / u64::from(SCALE)) as u32;
+            let level = if start_level <= end_level {
+                start_level + change
+            } else {
+                start_level - change
+            };
+            points.push((
+                start_time + duration * step / STEPS,
+                if reversed { SCALE - level } else { level },
+            ));
+        }
+    }
+    if reversed {
+        points.push((release_end, 0));
+    }
+    points
+}
+
+fn draw_envelope(frame: &mut ratatui::Frame<'_>, area: Rect, points: &[(u32, u32)]) {
+    let block = Block::default()
+        .title(" ADSR ENVELOPE — IDEAL, FIRST VOICE IF MIXED ")
+        .borders(Borders::ALL);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
+    let duration = points.last().map_or(1, |point| point.0.max(1));
+    let plot = if inner.width >= 12 && inner.height >= 4 {
+        let style = Style::default().fg(Color::DarkGray);
+        frame
+            .buffer_mut()
+            .set_string(inner.x, inner.y, "100%", style);
+        frame
+            .buffer_mut()
+            .set_string(inner.x, inner.y + inner.height - 2, "0%", style);
+        frame
+            .buffer_mut()
+            .set_string(inner.x + 5, inner.y + inner.height - 1, "0 ms", style);
+        let end = format!("{duration} ms");
+        if end.len() + 10 <= usize::from(inner.width) {
+            frame.buffer_mut().set_string(
+                inner.x + inner.width - end.len() as u16,
+                inner.y + inner.height - 1,
+                end,
+                style,
+            );
+        }
+        Rect::new(inner.x + 5, inner.y, inner.width - 5, inner.height - 1)
     } else {
-        vec![
-            (0.0, 0.0),
-            (attack, 1.0),
-            (attack + decay, sustain),
-            (sustain_end, sustain),
-            (release_end, 0.0),
-        ]
+        inner
+    };
+    let coordinates = |(time, level): (u32, u32)| {
+        let x = u32::from(plot.x)
+            + (u64::from(time) * u64::from(plot.width - 1) / u64::from(duration)) as u32;
+        let y =
+            u32::from(plot.y) + (65_536 - level.min(65_536)) * u32::from(plot.height - 1) / 65_536;
+        (x as i32, y as i32)
+    };
+    for segment in points.windows(2) {
+        let (mut x, mut y) = coordinates(segment[0]);
+        let (end_x, end_y) = coordinates(segment[1]);
+        let dx = (end_x - x).abs();
+        let dy = -(end_y - y).abs();
+        let sx = if x < end_x { 1 } else { -1 };
+        let sy = if y < end_y { 1 } else { -1 };
+        let mut error = dx + dy;
+        loop {
+            if let Some(cell) = frame.buffer_mut().cell_mut((x as u16, y as u16)) {
+                cell.set_symbol("•").set_fg(Color::LightCyan);
+            }
+            if x == end_x && y == end_y {
+                break;
+            }
+            let doubled = 2 * error;
+            if doubled >= dy {
+                error += dy;
+                x += sx;
+            }
+            if doubled <= dx {
+                error += dx;
+                y += sy;
+            }
+        }
     }
 }
 
@@ -381,10 +470,18 @@ pub(crate) fn draw_panel(frame: &mut ratatui::Frame<'_>, panel: &SynthPanel) {
                 shown(editor.envelope_value(|i| patch.envelops[i].release_time))
             ),
             format!(
-                "└─ Reverse    : {}",
+                "├─ Reverse    : {}",
                 match editor.reversed_envelope() {
                     (_, true) => "mixed",
                     (enabled, false) => on_off(enabled),
+                }
+            ),
+            format!(
+                "└─ Curve      : {}",
+                match editor.envelope_curve() {
+                    (_, true) => "mixed",
+                    (EnvelopeCurve::Linear, false) => "Linear",
+                    (EnvelopeCurve::Logarithmic, false) => "Logarithmic",
                 }
             ),
         ],
@@ -536,54 +633,20 @@ pub(crate) fn draw_panel(frame: &mut ratatui::Frame<'_>, panel: &SynthPanel) {
             .direction(Direction::Horizontal)
             .constraints([Constraint::Percentage(42), Constraint::Percentage(58)])
             .split(layout[3]);
-        // When settings are mixed, the graph previews the first voice in the group.
-        let attack = f64::from(editor.envelope_value(|i| patch.envelops[i].attack_time).0);
-        let decay = f64::from(editor.envelope_value(|i| patch.envelops[i].decay_time).0);
-        let sustain = f64::from(
-            editor
-                .envelope_value(|i| patch.envelops[i].sustain_level)
-                .0
-                .clamp(0, 100),
-        ) / 100.0;
-        let release = f64::from(editor.envelope_value(|i| patch.envelops[i].release_time).0);
-        let sustain_duration = (attack + decay + release).max(100.0);
-        let sustain_end = attack + decay + sustain_duration;
-        let release_end = sustain_end + release;
-        let envelope_points = envelope_points(
-            attack,
-            decay,
-            sustain,
-            sustain_end,
-            release_end,
+        // When settings are mixed, preview the first routed envelope.
+        let voice = editor.group().representative_index();
+        let envelope = if patch.fm_config.enabled {
+            voice
+        } else {
+            usize::from(patch.routering_config.voices_to_envelop[voice])
+        };
+        let points = envelope_points(
+            patch.envelops[envelope],
+            editor.envelope_curve().0,
             editor.reversed_envelope().0,
         );
-        let envelope_chart = Chart::new(vec![
-            Dataset::default()
-                .name("Amplitude")
-                .graph_type(GraphType::Line)
-                .style(Style::default().fg(Color::LightCyan))
-                .data(&envelope_points),
-        ])
-        .block(
-            Block::default()
-                .title(" ADSR ENVELOPE — IDEAL, FIRST VOICE IF MIXED ")
-                .borders(Borders::ALL),
-        )
-        .x_axis(
-            Axis::default()
-                .bounds([0.0, release_end.max(1.0)])
-                .labels(vec![
-                    Span::raw("0 ms"),
-                    Span::raw(format!("{release_end:.0} ms")),
-                ]),
-        )
-        .y_axis(Axis::default().bounds([0.0, 1.0]).labels(vec![
-            Span::raw("0%"),
-            Span::raw("50%"),
-            Span::raw("100%"),
-        ]));
         frame.render_stateful_widget(settings, content[0], &mut state);
-        frame.render_widget(envelope_chart, content[1]);
+        draw_envelope(frame, content[1], &points);
     } else if panel.menu == Menu::Fm && panel.selected < 3 && panel.selected > 0 {
         let content = Layout::default()
             .direction(Direction::Horizontal)
@@ -754,13 +817,38 @@ mod tests {
         assert!(screen.contains("Reverse"));
         assert!(screen.contains("mixed"));
 
-        let normal = envelope_points(10.0, 20.0, 0.25, 60.0, 100.0, false);
-        let reverse = envelope_points(10.0, 20.0, 0.25, 60.0, 100.0, true);
-        assert_eq!(normal[1], (10.0, 1.0));
-        assert_eq!(reverse[2], (10.0, 0.0));
-        assert_eq!(reverse[3], (30.0, 0.75));
-        assert_eq!(reverse[5], (100.0, 1.0));
-        assert_eq!(reverse[6], (100.0, 0.0));
+        let config = EnvelopConfiguration {
+            attack_time: 10,
+            decay_time: 20,
+            sustain_level: 25,
+            release_time: 40,
+        };
+        let normal = envelope_points(config, EnvelopeCurve::Linear, false);
+        let reverse = envelope_points(config, EnvelopeCurve::Linear, true);
+        assert!(normal.contains(&(10, 65_536)));
+        assert!(reverse.contains(&(10, 0)));
+        assert!(reverse.contains(&(30, 49_152)));
+        assert_eq!(reverse.last(), Some(&(170, 0)));
+        let log = envelope_points(config, EnvelopeCurve::Logarithmic, false);
+        assert!(log[16].1 > normal[16].1);
+    }
+
+    #[test]
+    fn curve_row_shows_mixed_and_logarithmic_layers() {
+        let mut patch = test_support::patch();
+        patch.synth_config.mode = SynthMode::QuadPoly;
+        patch.routering_config.voices_to_envelop = [0, 1, 0, 1, 0, 1, 0, 1];
+        patch.logarithmic_envelopes = 2;
+        let mut panel = test_support::panel(patch);
+        panel.menu = Menu::Envelope;
+        let screen = render(&panel, 140, 50);
+        assert!(screen.contains("Curve"));
+        assert!(screen.contains("mixed"));
+        panel.editor.step_layer(true);
+        panel.editor.step_layer(true);
+        let screen = render(&panel, 140, 50);
+        assert!(screen.contains("Logarithmic"));
+        render(&panel, 40, 18);
     }
 
     #[test]

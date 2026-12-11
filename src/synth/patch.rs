@@ -160,6 +160,9 @@ pub struct Patch {
     /// Oscillators (default) or sample playback.
     #[serde(default)]
     pub source: SoundSource,
+    /// Bit mask of envelopes using the logarithmic phase curve.
+    #[serde(default)]
+    pub logarithmic_envelopes: u8,
 }
 
 #[derive(Deserialize)]
@@ -180,6 +183,36 @@ struct LegacyPatch {
     external_filter: bool,
     digital_gain: u16,
     external_filter_config: Option<FilterConfig>,
+}
+
+// Postcard encodes nested structs consecutively, allowing the historical
+// trailing fields to be decoded without guessing or padding source payloads.
+#[derive(Deserialize)]
+struct LegacyReversePatch {
+    base: LegacyPatch,
+    reversed_envelopes: u8,
+}
+
+#[derive(Deserialize)]
+struct LegacySourcePatch {
+    base: LegacyReversePatch,
+    source: SoundSource,
+}
+
+impl From<LegacyReversePatch> for Patch {
+    fn from(patch: LegacyReversePatch) -> Self {
+        let mut current = Self::from(patch.base);
+        current.reversed_envelopes = patch.reversed_envelopes;
+        current
+    }
+}
+
+impl From<LegacySourcePatch> for Patch {
+    fn from(patch: LegacySourcePatch) -> Self {
+        let mut current = Self::from(patch.base);
+        current.source = patch.source;
+        current
+    }
 }
 
 impl From<LegacyPatch> for Patch {
@@ -203,6 +236,7 @@ impl From<LegacyPatch> for Patch {
             external_filter_config: patch.external_filter_config,
             reversed_envelopes: 0,
             source: SoundSource::Oscillators,
+            logarithmic_envelopes: 0,
         }
     }
 }
@@ -331,16 +365,20 @@ impl Patch {
     }
 
     /// Decode a Postcard patch, accepting older patches without trailing fields.
+    ///
+    /// Use this instead of direct `postcard::from_bytes` to load historical
+    /// patches; missing envelope curves default to linear.
+    ///
+    /// # Errors
+    /// Returns a Postcard decoding error if the bytes do not represent a patch.
     pub fn from_postcard(bytes: &[u8]) -> Result<Self, postcard::Error> {
         match postcard::from_bytes(bytes) {
             Err(error @ postcard::Error::DeserializeUnexpectedEnd) => {
-                // Patches written before sample sources end at `reversed_envelopes`;
-                // the oscillator source is variant zero.
-                let mut with_source = alloc::vec::Vec::with_capacity(bytes.len() + 1);
-                with_source.extend_from_slice(bytes);
-                with_source.push(0);
-                if let Ok(patch) = postcard::from_bytes::<Self>(&with_source) {
-                    return Ok(patch);
+                if let Ok((patch, [])) = postcard::take_from_bytes::<LegacySourcePatch>(bytes) {
+                    return Ok(patch.into());
+                }
+                if let Ok((patch, [])) = postcard::take_from_bytes::<LegacyReversePatch>(bytes) {
+                    return Ok(patch.into());
                 }
                 for (suffix, require_no_external, require_default_gain, require_internal) in [
                     (&[][..], false, false, false),

@@ -243,6 +243,9 @@ impl Synth {
             array_init::array_init(|i: usize| {
                 let mut envelope = envelope::EnvelopeGenerator::new(patch.envelops[i], sample_rate);
                 envelope.reversed = patch.reversed_envelopes & (1 << i) != 0;
+                if patch.logarithmic_envelopes & (1 << i) != 0 {
+                    envelope.set_curve(envelope::EnvelopeCurve::Logarithmic);
+                }
                 envelope
             });
         envelops
@@ -382,6 +385,11 @@ impl Synth {
             self.voices[i].reload(config);
             self.envelops[i].reload(patch.envelops[i]);
             self.envelops[i].reversed = patch.reversed_envelopes & (1 << i) != 0;
+            self.envelops[i].set_curve(if patch.logarithmic_envelopes & (1 << i) != 0 {
+                envelope::EnvelopeCurve::Logarithmic
+            } else {
+                envelope::EnvelopeCurve::Linear
+            });
         }
         for i in 0..self.lfo.len() {
             self.lfo[i].reload_lfo(patch.lfos[i]);

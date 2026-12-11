@@ -2,6 +2,7 @@
 
 use little_weirdo::synth::{
     control::VoiceGroup,
+    envelope::EnvelopeCurve,
     patch::{Patch, SoundSource, SynthMode},
 };
 
@@ -81,6 +82,16 @@ impl Editor {
             .filter(|&index| self.layer == 0 || index % stride == self.layer - 1)
             .any(|index| get(index) != first);
         (first, mixed)
+    }
+
+    pub(crate) fn envelope_curve(&self) -> (EnvelopeCurve, bool) {
+        self.envelope_value(|index| {
+            if self.patch.logarithmic_envelopes & (1 << index) != 0 {
+                EnvelopeCurve::Logarithmic
+            } else {
+                EnvelopeCurve::Linear
+            }
+        })
     }
 
     pub(crate) fn reversed_envelope(&self) -> (bool, bool) {

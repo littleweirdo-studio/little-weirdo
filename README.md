@@ -51,10 +51,17 @@ Choose **All** to edit every layer together. Voice gain is in **ADD/SUB VOICE**;
 the same layer selector is also available in **ENVELOPE**. The selection is
 shared between both screens. `mixed` means the selected voices have different
 values. Editing a mixed value sets it for the entire selection. The **Reverse**
-toggle inverts the selected envelopes while keeping idle voices silent. The
-envelope chart previews the first voice when values differ and shows the ideal
-shape; the synth smooths reverse-envelope note edges. Changing the mode stops
-active notes.
+toggle inverts the selected envelopes while keeping idle voices silent. **Curve**
+selects linear or logarithmic attack, decay and release for each layer. The
+integer-only envelope chart previews the first voice when values differ and
+shows the ideal shape; the synth smooths reverse-envelope note edges. Changing
+the mode stops active notes.
+
+Envelope curves use fixed-point integer arithmetic; existing patches default to
+linear. Use `Patch::from_postcard` to load older Postcard patches, which may not
+be accepted by direct `postcard::from_bytes::<Patch>` after format extensions.
+Code constructing `Patch` with a struct literal must include the new
+`logarithmic_envelopes` bitmask (zero selects linear for all envelopes).
 
 FM fixes the mode to Quad and uses its own waveform controls. Sample-based
 patches, including SoundFont-derived patches, disable oscillator-only controls;
