@@ -335,23 +335,23 @@ pub(crate) fn draw_panel(frame: &mut ratatui::Frame<'_>, panel: &SynthPanel) {
                 filter_kind_name(panel.filter_kind)
             ),
             format!(
-                "│   └─ Slope      : {}",
+                "│   ├─ Slope      : {}",
                 filter_slope_name(panel.filter_slope)
             ),
-            format!("└──Distortion     : {}", on_off(panel.distortion_enabled)),
             format!(
-                "   ├─  Curve      : {}",
-                distortion_kind_name(panel.distortion_kind)
-            ),
-            format!("   └─  Threshold  : {}", panel.distortion_threshold),
-            format!(
-                "├──Filter target  : {}",
+                "│   └─ Target     : {}",
                 if panel.filter_external {
                     "External (no codec)"
                 } else {
                     "Internal"
                 }
             ),
+            format!("├──Distortion     : {}", on_off(panel.distortion_enabled)),
+            format!(
+                "│   ├─ Curve      : {}",
+                distortion_kind_name(panel.distortion_kind)
+            ),
+            format!("│   └─ Threshold  : {}", panel.distortion_threshold),
             format!("└──Bitcrunch      : {}", on_off(panel.bitcrunch.enabled)),
             format!(
                 "    ├─ Quantize step (×2/÷2): {}",
@@ -761,6 +761,17 @@ mod tests {
         assert_eq!(reverse[3], (30.0, 0.75));
         assert_eq!(reverse[5], (100.0, 1.0));
         assert_eq!(reverse[6], (100.0, 0.0));
+    }
+
+    #[test]
+    fn filter_target_is_nested_after_slope_and_before_distortion() {
+        let mut panel = test_support::panel(test_support::patch());
+        panel.menu = Menu::Effects;
+        let screen = render(&panel, 140, 50);
+        let slope = screen.find("Slope").unwrap();
+        let target = screen.find("└─ Target").unwrap();
+        let distortion = screen.find("Distortion").unwrap();
+        assert!(slope < target && target < distortion);
     }
 
     #[test]

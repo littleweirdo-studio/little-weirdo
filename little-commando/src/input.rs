@@ -488,7 +488,7 @@ fn adjust_effect_selected(
         0 => Some((EffectToggle::Delay, &mut panel.delay_enabled)),
         4 => Some((EffectToggle::Flanger, &mut panel.flanger_enabled)),
         9 => Some((EffectToggle::Filter, &mut panel.filter_enabled)),
-        14 => Some((EffectToggle::Distortion, &mut panel.distortion_enabled)),
+        15 => Some((EffectToggle::Distortion, &mut panel.distortion_enabled)),
         18 => Some((EffectToggle::Bitcrunch, &mut panel.bitcrunch.enabled)),
         _ => None,
     };
@@ -555,7 +555,7 @@ fn adjust_effect_selected(
             panel.filter_slope = panel.filter_slope.wrapping_add(1) % 2;
             EffectParameter::FilterSlope
         }
-        17 => {
+        14 => {
             panel.filter_external = !panel.filter_external;
             refresh_panel_filter(panel);
             audio_tx.send(AudioCommand::SelectFilter(panel.filter_external))?;
@@ -586,7 +586,7 @@ fn adjust_effect_selected(
             ))?;
             return Ok(());
         }
-        15 => {
+        16 => {
             panel.distortion_kind =
                 panel
                     .distortion_kind
@@ -594,7 +594,7 @@ fn adjust_effect_selected(
                     % 3;
             EffectParameter::DistortionKind
         }
-        16 => {
+        17 => {
             panel.distortion_threshold = step_u16(
                 panel.distortion_threshold,
                 clockwise,
@@ -697,6 +697,72 @@ mod tests {
         control::VoiceGroup,
         patch::{Patch, SynthMode},
     };
+
+    #[test]
+    fn filter_target_and_distortion_rows_dispatch_correct_commands() {
+        let mut panel = test_support::panel(test_support::patch());
+        panel.menu = Menu::Effects;
+        panel.filter_external = false;
+        panel.filter_configs[0].cutoff_frequency = 1000;
+        panel.filter_configs[1].cutoff_frequency = 2000;
+        refresh_panel_filter(&mut panel);
+        let (audio_tx, audio_rx) = mpsc::channel();
+        let (device_tx, _) = mpsc::channel();
+
+        panel.selected = 10;
+        adjust_selected(&mut panel, &audio_tx, &device_tx, true).unwrap();
+        assert_eq!(panel.filter_cutoff, 1500);
+        assert!(matches!(
+            audio_rx.try_recv(),
+            Ok(AudioCommand::AdjustEffect(
+                EffectParameter::FilterCutoff,
+                true
+            ))
+        ));
+        panel.selected = 14;
+        adjust_selected(&mut panel, &audio_tx, &device_tx, true).unwrap();
+        assert!(matches!(
+            audio_rx.try_recv(),
+            Ok(AudioCommand::SelectFilter(true))
+        ));
+        assert_eq!(panel.filter_cutoff, 2000);
+        panel.selected = 10;
+        adjust_selected(&mut panel, &audio_tx, &device_tx, true).unwrap();
+        assert_eq!(panel.filter_cutoff, 2500);
+        audio_rx.try_recv().unwrap();
+        panel.selected = 14;
+        adjust_selected(&mut panel, &audio_tx, &device_tx, false).unwrap();
+        assert!(matches!(
+            audio_rx.try_recv(),
+            Ok(AudioCommand::SelectFilter(false))
+        ));
+        assert_eq!(panel.filter_cutoff, 1500);
+
+        panel.selected = 15;
+        adjust_selected(&mut panel, &audio_tx, &device_tx, true).unwrap();
+        assert!(matches!(
+            audio_rx.try_recv(),
+            Ok(AudioCommand::ToggleEffect(EffectToggle::Distortion))
+        ));
+        panel.selected = 16;
+        adjust_selected(&mut panel, &audio_tx, &device_tx, true).unwrap();
+        assert!(matches!(
+            audio_rx.try_recv(),
+            Ok(AudioCommand::AdjustEffect(
+                EffectParameter::DistortionKind,
+                true
+            ))
+        ));
+        panel.selected = 17;
+        adjust_selected(&mut panel, &audio_tx, &device_tx, true).unwrap();
+        assert!(matches!(
+            audio_rx.try_recv(),
+            Ok(AudioCommand::AdjustEffect(
+                EffectParameter::DistortionThreshold,
+                true
+            ))
+        ));
+    }
 
     #[test]
     fn bitcrunch_controls_step_with_safe_limits_and_follow_loaded_patches() {
