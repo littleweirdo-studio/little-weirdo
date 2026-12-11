@@ -330,3 +330,37 @@ fn bundled_json_and_postcard_patches_match_and_play() {
         assert!(peak(&mut synth, 8_000) > 0, "{name} is silent");
     }
 }
+
+#[test]
+fn retriggering_a_sounding_sample_voice_does_not_jump() {
+    let ramp: Vec<u8> = (0..20_000i32)
+        .flat_map(|frame| ((frame * 2 - 20_000) as i16).to_le_bytes())
+        .collect();
+    let mut ramps = BoxedSamples::new();
+    ramps.add(BoxedSample::new(ramp));
+    let mut synth = Synth::with_samples(
+        44_100,
+        0,
+        bank(vec![sample_patch(sample_config())]),
+        waveforms(),
+        Arc::new(ramps),
+    )
+    .unwrap();
+
+    let max_step = |synth: &mut Synth, frames: usize, last: &mut i32| {
+        let mut max_step = 0;
+        for _ in 0..frames {
+            let value = i32::from(synth.clock_and_output()[0]);
+            max_step = max_step.max((value - *last).abs());
+            *last = value;
+        }
+        max_step
+    };
+    let mut last = 0;
+    synth.note_on(60, 127);
+    max_step(&mut synth, 6_000, &mut last);
+    synth.note_off(60);
+    synth.note_on(60, 127);
+    let step = max_step(&mut synth, 500, &mut last);
+    assert!(step < 1_000, "click: step {step}");
+}

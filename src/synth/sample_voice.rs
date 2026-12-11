@@ -146,7 +146,15 @@ pub struct SampleVoice {
     open: bool,
     length: u32,
     config: SampleVoiceConfig,
+    /// Last rendered value, used to fade out a voice that is restarted.
+    last_output: i16,
+    /// Frozen value of the interrupted playback and the frames left to fade it out.
+    tail_value: i16,
+    tail_left: u16,
 }
+
+/// Frames used to fade out playback interrupted by a retrigger, avoiding a click.
+const RETRIGGER_FADE_FRAMES: u16 = 64;
 
 impl Clockable for SampleVoice {
     /// Processes one clock cycle of the sample voice.
@@ -154,28 +162,37 @@ impl Clockable for SampleVoice {
     /// Advances the playback position based on the configured speed and increment,
     /// and returns the current sample value.
     fn clock(&mut self, _sample: Option<i16>) -> i16 {
+        let mut output = i32::from(self.render());
+        self.last_output = output as i16;
+        if self.tail_left > 0 {
+            let fade = i32::from(RETRIGGER_FADE_FRAMES);
+            let left = i32::from(self.tail_left);
+            output = (output * (fade - left) + i32::from(self.tail_value) * left) / fade;
+            self.tail_left -= 1;
+        }
+        output.clamp(i16::MIN as i32, i16::MAX as i32) as i16
+    }
+}
+
+impl SampleVoice {
+    fn render(&mut self) -> i16 {
         if !self.open {
             return 0;
         }
         self.counter += self.increment;
         if (self.counter / SAMPLE_POSITION_SCALE) as u32 >= self.length {
-            if !self.loop_is_started && !self.config.one_shot {
+            if self.config.one_shot {
+                self.open = false;
+                self.counter = 0;
+                return 0;
+            }
+            // Keep the fractional overshoot so the loop stays in tune.
+            let overshoot = self.counter - self.length as u64 * SAMPLE_POSITION_SCALE;
+            if !self.loop_is_started {
                 self.loop_is_started = true;
                 self.length = self.config.loop_end - self.config.loop_start;
             }
-            if self.config.one_shot {
-                self.open = false;
-            }
-
-            self.counter = 0;
-
-            if self.loop_is_started && !self.config.one_shot {
-                let pointer = self.config.loop_start as usize * 2;
-                let b1 = (self.sampler.data[self.sample_id as usize].data[pointer + 1] as i16) << 8;
-                let b2 = self.sampler.data[self.sample_id as usize].data[pointer] as i16;
-                return b1 | b2;
-            }
-            return 0;
+            self.counter = overshoot % (self.length as u64 * SAMPLE_POSITION_SCALE);
         }
         // Calculate initial pointer position (samples are 16-bit, so multiply by 2)
         let mut pointer = (self.counter / SAMPLE_POSITION_SCALE) as usize * 2;
@@ -206,9 +223,7 @@ impl Clockable for SampleVoice {
         let b2 = self.sampler.data[self.sample_id as usize].data[pointer] as i16;
         b1 | b2
     }
-}
 
-impl SampleVoice {
     /// Creates a new, closed `SampleVoice` with the given sample configuration.
     ///
     /// The configuration is validated against `sampler`, so later playback
@@ -227,6 +242,9 @@ impl SampleVoice {
             length: 0,
             loop_is_started: false,
             open: false,
+            last_output: 0,
+            tail_value: 0,
+            tail_left: 0,
         };
         voice.configure(config);
         Ok(voice)
@@ -234,6 +252,10 @@ impl SampleVoice {
 
     /// Applies an already validated configuration and closes the voice.
     fn configure(&mut self, config: SampleVoiceConfig) {
+        if self.open {
+            self.tail_value = self.last_output;
+            self.tail_left = RETRIGGER_FADE_FRAMES;
+        }
         self.open = false;
         self.counter = 0;
         self.config = config;
@@ -313,6 +335,8 @@ impl SampleVoice {
     pub fn stop(&mut self) {
         self.open = false;
         self.counter = 0;
+        self.tail_left = 0;
+        self.last_output = 0;
     }
 
     /// Changes the playback frequency by adjusting speed and increment values.
