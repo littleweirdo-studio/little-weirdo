@@ -1,14 +1,13 @@
 //! Keyboard input and parameter stepping.
 
 use crate::{
-    AudioCommand, DeviceCommand, EffectParameter, EffectToggle, EnvelopeParameter, FmParameter,
-    Menu, SynthPanel,
+    AudioCommand, DeviceCommand, EditCommand, EffectParameter, EffectToggle, EnvelopeParameter,
+    FmParameter, Menu, SynthPanel, editor::step_mode,
 };
 use crossterm::event::KeyCode;
 use little_weirdo::effects::filter::{
     FilterSlope, KindOfFilter, shelf_gain_control, shelf_gain_db,
 };
-use little_weirdo::synth::data::patches::Patches;
 use little_weirdo::synth::noise::NoiseKind;
 use std::collections::HashSet;
 use std::sync::mpsc;
@@ -56,42 +55,11 @@ pub(crate) fn adjust_selected(
     device_tx: &mpsc::Sender<DeviceCommand>,
     clockwise: bool,
 ) -> anyhow::Result<()> {
-    if panel.menu == Menu::Voices {
-        if panel.selected == 0 {
-            panel.selected_voice =
-                cycle_waveform(panel.selected_voice, panel.waveform_count, clockwise);
-            audio_tx.send(AudioCommand::ChangeVoice(panel.selected_voice))?;
-        } else if panel.selected == 1 {
-            panel.glide_enabled = !panel.glide_enabled;
-            audio_tx.send(AudioCommand::ToggleGlide(panel.glide_enabled))?;
-        } else if panel.selected == 2 {
-            if clockwise {
-                panel.glide_rate_ms = panel.glide_rate_ms.saturating_add(1);
-            } else {
-                panel.glide_rate_ms = panel.glide_rate_ms.saturating_sub(1);
-            }
-            audio_tx.send(AudioCommand::AdjustGlide(panel.glide_rate_ms))?;
-        } else if panel.selected == 3 {
-            // noise select.
-            if clockwise {
-                match panel.selected_noise {
-                    NoiseKind::None => panel.selected_noise = NoiseKind::White,
-                    NoiseKind::White => panel.selected_noise = NoiseKind::Pink,
-                    NoiseKind::Pink => panel.selected_noise = NoiseKind::Brown,
-                    NoiseKind::Brown => panel.selected_noise = NoiseKind::None,
-                }
-            } else {
-                match panel.selected_noise {
-                    NoiseKind::None => panel.selected_noise = NoiseKind::Brown,
-                    NoiseKind::White => panel.selected_noise = NoiseKind::None,
-                    NoiseKind::Pink => panel.selected_noise = NoiseKind::White,
-                    NoiseKind::Brown => panel.selected_noise = NoiseKind::Pink,
-                }
-            }
-
-            audio_tx.send(AudioCommand::ChangeNoise(panel.selected_noise))?;
-        }
+    if panel.edit_pending {
         return Ok(());
+    }
+    if panel.menu == Menu::Voices {
+        return adjust_voice_selected(panel, audio_tx, clockwise);
     }
     if panel.menu == Menu::Live || panel.menu == Menu::Devices {
         if panel.menu == Menu::Devices {
@@ -140,6 +108,13 @@ pub(crate) fn adjust_selected(
         return adjust_patch_selected(panel, audio_tx, clockwise);
     }
 
+    if matches!(
+        panel.editor.patch.source,
+        little_weirdo::synth::patch::SoundSource::Samples(_)
+    ) || (panel.selected != 0 && !panel.fm_enabled)
+    {
+        return Ok(());
+    }
     let parameter = match panel.selected {
         1 => {
             panel.carrier_waveform =
@@ -168,25 +143,86 @@ pub(crate) fn adjust_selected(
             FmParameter::ModulationDepth
         }
         _ => {
-            panel.fm_enabled = !panel.fm_enabled;
-            audio_tx.send(AudioCommand::ToggleFm(panel.fm_enabled))?;
-            return Ok(());
+            return send_edit(panel, audio_tx, EditCommand::ToggleFm(!panel.fm_enabled));
         }
     };
     audio_tx.send(AudioCommand::AdjustFm(parameter, clockwise))?;
     Ok(())
 }
 
+fn send_edit(
+    panel: &mut SynthPanel,
+    audio_tx: &mpsc::Sender<AudioCommand>,
+    command: EditCommand,
+) -> anyhow::Result<()> {
+    audio_tx.send(AudioCommand::Edit(command))?;
+    panel.edit_pending = true;
+    Ok(())
+}
+
+fn adjust_voice_selected(
+    panel: &mut SynthPanel,
+    audio_tx: &mpsc::Sender<AudioCommand>,
+    clockwise: bool,
+) -> anyhow::Result<()> {
+    let editor = &panel.editor;
+    let group = editor.group();
+    let voice = editor.patch.voices[group.representative_index()];
+    let command = match panel.selected {
+        0 if !editor.patch.fm_config.enabled => {
+            EditCommand::SetMode(step_mode(editor.patch.synth_config.mode, clockwise))
+        }
+        1 => {
+            panel.editor.step_layer(clockwise);
+            return Ok(());
+        }
+        2 if editor.oscillator_controls_enabled() && panel.waveform_count > 0 => {
+            EditCommand::ChangeVoice(
+                group,
+                cycle_waveform(voice.soundbank_index, panel.waveform_count, clockwise),
+            )
+        }
+        3 if editor.oscillator_controls_enabled() => EditCommand::ToggleGlide(group, !voice.glide),
+        4 if editor.oscillator_controls_enabled() => {
+            EditCommand::AdjustGlide(group, step_u8(voice.glide_rate, clockwise, 1, 1, u8::MAX))
+        }
+        5 if editor.oscillator_controls_enabled() => {
+            let noise = match (voice.noise, clockwise) {
+                (NoiseKind::None, true) | (NoiseKind::Pink, false) => NoiseKind::White,
+                (NoiseKind::White, true) | (NoiseKind::Brown, false) => NoiseKind::Pink,
+                (NoiseKind::Pink, true) | (NoiseKind::None, false) => NoiseKind::Brown,
+                (NoiseKind::Brown, true) | (NoiseKind::White, false) => NoiseKind::None,
+            };
+            EditCommand::ChangeNoise(group, noise)
+        }
+        6 if editor.oscillator_controls_enabled() => {
+            EditCommand::Detune(group, step_i8(voice.detune, clockwise, 1, i8::MIN, i8::MAX))
+        }
+        7 if editor.oscillator_controls_enabled() => EditCommand::FrequencyDetune(
+            group,
+            step_i8(voice.freq_detune, clockwise, 1, i8::MIN, i8::MAX),
+        ),
+        8 => {
+            let gain = editor
+                .value(|index| editor.patch.mixer_config.gain_voices[index])
+                .0;
+            EditCommand::VoiceVolume(group, step_u8(gain, clockwise, 1, 0, 100))
+        }
+        _ => return Ok(()),
+    };
+    send_edit(panel, audio_tx, command)
+}
+
 pub(crate) fn menu_item_count(menu: Menu) -> usize {
     match menu {
         Menu::Fm => 5,
-        Menu::Voices => 4,
+        Menu::Voices => 9,
         Menu::Effects => 18,
-        Menu::Envelope => 4,
+        Menu::Envelope => 5,
         Menu::Live => 1,
         Menu::Devices => 2,
-        Menu::SavePatch => 2,
-        Menu::Mixer => 2,
+        Menu::SavePatch => 1,
+        Menu::Mixer => 1,
         Menu::Routing => 16,
     }
 }
@@ -197,63 +233,62 @@ fn adjust_patch_selected(
     clockwise: bool,
 ) -> anyhow::Result<()> {
     if panel.selected == 0 {
-        panel.patch_id = step_u8(
-            panel.patch_id,
+        let index = step_u8(
+            panel.patch_cursor,
             clockwise,
             1,
             0,
             panel.patch_count.saturating_sub(1),
         );
-
-        let Some(patch) = panel.patches.get_patches_reference(panel.patch_id) else {
-            return Ok(());
-        };
-        panel.patch_name = patch.name.clone();
-
-        panel.fm_enabled = patch.fm_config.enabled;
-        panel.carrier_waveform = patch.fm_config.carrier_waveform;
-        panel.modulator_waveform = patch.fm_config.modulator_waveform;
-        panel.modulation_depth_hz = patch.fm_config.modulation_depth_hz;
-
-        let (internal, external) = patch.filter_configs();
-        panel.filter_configs = [internal, external];
-        panel.filter_external = patch.external_filter;
-        panel.distortion_enabled = patch.overdrive_config.enabled;
-
-        panel.attack_time_ms = patch.envelops[0].attack_time;
-        panel.decay_time_ms = patch.envelops[0].decay_time;
-        panel.sustain_level = patch.envelops[0].sustain_level as u8;
-        panel.release_time_ms = patch.envelops[0].release_time;
-
-        panel.selected_voice = patch.voices[0].soundbank_index;
-        panel.glide_enabled = patch.voices[0].glide;
-        panel.glide_rate_ms = patch.voices[0].glide_rate;
-        panel.selected_noise = patch.voices[0].noise;
-        panel.main_gain = patch.mixer_config.gain_main;
-        panel.voice_gain = patch.mixer_config.gain_voices[0];
-
-        panel.lfo_to_filter = patch.routering_config.lfo_to_filter;
-        panel.lfo_to_freq = patch.routering_config.lfo_to_freq;
-        panel.lfo_to_balance = patch.routering_config.lfo_to_balance;
-        panel.lfo_to_freq_amount = patch.routering_config.lfo_to_freq_amount;
-
-        panel.lfo_waveform = [
-            patch.lfos[0].soundbank_index,
-            patch.lfos[1].soundbank_index,
-            patch.lfos[2].soundbank_index,
-            patch.lfos[3].soundbank_index,
-        ];
-        panel.lfo_time = [
-            patch.lfos[0].time,
-            patch.lfos[1].time,
-            patch.lfos[2].time,
-            patch.lfos[3].time,
-        ];
-
-        refresh_panel_filter(panel);
-        audio_tx.send(AudioCommand::LoadPatch(panel.patch_id))?;
+        if index != panel.patch_cursor {
+            send_edit(panel, audio_tx, EditCommand::LoadPatch(index))?;
+            panel.patch_cursor = index;
+        }
     }
     Ok(())
+}
+
+pub(crate) fn apply_loaded_patch(
+    panel: &mut SynthPanel,
+    patch: &little_weirdo::synth::patch::Patch,
+) {
+    panel.patch_name.clone_from(&patch.name);
+    panel.fm_enabled = patch.fm_config.enabled;
+    panel.carrier_waveform = patch.fm_config.carrier_waveform;
+    panel.modulator_waveform = patch.fm_config.modulator_waveform;
+    panel.modulator_ratio = patch.fm_config.modulator_ratio.max(1);
+    panel.modulation_depth_hz = patch.fm_config.modulation_depth_hz;
+    let (internal, external) = patch.filter_configs();
+    panel.filter_configs = [internal, external];
+    panel.filter_external = patch.external_filter;
+    panel.distortion_enabled = patch.overdrive_config.enabled;
+    panel.distortion_kind = match patch.overdrive_config.kind {
+        little_weirdo::effects::overdrive::KindOfOverdrive::Hard => 0,
+        little_weirdo::effects::overdrive::KindOfOverdrive::Soft => 1,
+        little_weirdo::effects::overdrive::KindOfOverdrive::Softer => 2,
+    };
+    panel.distortion_threshold = patch.overdrive_config.threshold;
+    panel.delay_enabled = patch.delay_config.enabled;
+    panel.delay_time_ms = patch.delay_config.delay_time;
+    panel.delay_mix = patch.delay_config.mix_percentage;
+    panel.delay_feedback = if patch.delay_config.feedback {
+        patch.delay_config.feedback_percentage
+    } else {
+        0
+    };
+    panel.flanger_enabled = patch.flanger_config.enabled;
+    panel.flanger_base_delay_ms = patch.flanger_config.base_delay_time_ms;
+    panel.flanger_depth_ms = patch.flanger_config.depth_ms;
+    panel.flanger_rate_hz = patch.flanger_config.rate_hz;
+    panel.flanger_mix = patch.flanger_config.mix_percentage;
+    panel.main_gain = patch.mixer_config.gain_main;
+    panel.lfo_to_filter = patch.routering_config.lfo_to_filter;
+    panel.lfo_to_freq = patch.routering_config.lfo_to_freq;
+    panel.lfo_to_balance = patch.routering_config.lfo_to_balance;
+    panel.lfo_to_freq_amount = patch.routering_config.lfo_to_freq_amount;
+    panel.lfo_waveform = std::array::from_fn(|i| patch.lfos[i].soundbank_index);
+    panel.lfo_time = std::array::from_fn(|i| patch.lfos[i].time);
+    refresh_panel_filter(panel);
 }
 
 fn adjust_routing_selected(
@@ -364,17 +399,10 @@ fn adjust_mixer_selected(
     audio_tx: &mpsc::Sender<AudioCommand>,
     clockwise: bool,
 ) -> anyhow::Result<()> {
-    match panel.selected {
-        0 => {
-            panel.main_gain = step_u8(panel.main_gain, clockwise, 1, 0, 100);
-            audio_tx.send(AudioCommand::AdjustMainVolume(panel.main_gain))?;
-        }
-        1 => {
-            panel.voice_gain = step_u8(panel.voice_gain, clockwise, 1, 0, 100);
-            audio_tx.send(AudioCommand::AdjustVoiceVolume(panel.voice_gain))?;
-        }
-        _ => {}
-    };
+    if panel.selected == 0 {
+        panel.main_gain = step_u8(panel.main_gain, clockwise, 1, 0, 100);
+        audio_tx.send(AudioCommand::AdjustMainVolume(panel.main_gain))?;
+    }
     Ok(())
 }
 fn adjust_envelope_selected(
@@ -382,26 +410,68 @@ fn adjust_envelope_selected(
     audio_tx: &mpsc::Sender<AudioCommand>,
     clockwise: bool,
 ) -> anyhow::Result<()> {
+    if panel.selected == 0 {
+        panel.editor.step_layer(clockwise);
+        return Ok(());
+    }
+    let editor = &panel.editor;
     let (parameter, value) = match panel.selected {
-        0 => {
-            panel.attack_time_ms = step_u16(panel.attack_time_ms, clockwise, 10, 0, 5000);
-            (EnvelopeParameter::Attack, panel.attack_time_ms)
-        }
-        1 => {
-            panel.decay_time_ms = step_u16(panel.decay_time_ms, clockwise, 10, 0, 5000);
-            (EnvelopeParameter::Decay, panel.decay_time_ms)
-        }
-        2 => {
-            panel.sustain_level = step_u8(panel.sustain_level, clockwise, 1, 0, 100);
-            (EnvelopeParameter::Sustain, panel.sustain_level as u16)
-        }
-        _ => {
-            panel.release_time_ms = step_u16(panel.release_time_ms, clockwise, 10, 0, 5000);
-            (EnvelopeParameter::Release, panel.release_time_ms)
-        }
+        1 => (
+            EnvelopeParameter::Attack,
+            step_u16(
+                editor
+                    .envelope_value(|i| editor.patch.envelops[i].attack_time)
+                    .0,
+                clockwise,
+                10,
+                0,
+                5000,
+            ),
+        ),
+        2 => (
+            EnvelopeParameter::Decay,
+            step_u16(
+                editor
+                    .envelope_value(|i| editor.patch.envelops[i].decay_time)
+                    .0,
+                clockwise,
+                10,
+                0,
+                5000,
+            ),
+        ),
+        3 => (
+            EnvelopeParameter::Sustain,
+            u16::from(step_u8(
+                editor
+                    .envelope_value(|i| editor.patch.envelops[i].sustain_level)
+                    .0
+                    .clamp(0, 100) as u8,
+                clockwise,
+                1,
+                0,
+                100,
+            )),
+        ),
+        4 => (
+            EnvelopeParameter::Release,
+            step_u16(
+                editor
+                    .envelope_value(|i| editor.patch.envelops[i].release_time)
+                    .0,
+                clockwise,
+                10,
+                0,
+                5000,
+            ),
+        ),
+        _ => return Ok(()),
     };
-    audio_tx.send(AudioCommand::SetEnvelope(parameter, value))?;
-    Ok(())
+    send_edit(
+        panel,
+        audio_tx,
+        EditCommand::SetEnvelope(editor.group(), parameter, value),
+    )
 }
 
 fn adjust_effect_selected(
@@ -575,9 +645,186 @@ fn step_i8(value: i8, clockwise: bool, amount: i8, minimum: i8, maximum: i8) -> 
 }
 
 fn cycle_waveform(current: u8, count: u8, clockwise: bool) -> u8 {
+    if count == 0 {
+        return current;
+    }
+    let count = usize::from(count);
+    let current = usize::from(current) % count;
     if clockwise {
-        current.wrapping_add(1) % count
+        ((current + 1) % count) as u8
     } else {
-        current.wrapping_add(count).wrapping_sub(1) % count
+        ((current + count - 1) % count) as u8
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support;
+    use little_weirdo::synth::{
+        control::VoiceGroup,
+        patch::{Patch, SynthMode},
+    };
+
+    #[test]
+    fn sampled_patches_do_not_enqueue_oscillator_or_fm_commands() {
+        let patch: Patch =
+            serde_json::from_str(include_str!("../soundbank/synth/patches/sf_flute.json")).unwrap();
+        let mut panel = test_support::panel(patch);
+        let (audio_tx, audio_rx) = mpsc::channel();
+        let (device_tx, _) = mpsc::channel();
+        for row in 2..8 {
+            panel.selected = row;
+            adjust_selected(&mut panel, &audio_tx, &device_tx, true).unwrap();
+        }
+        panel.menu = Menu::Fm;
+        for row in 0..5 {
+            panel.selected = row;
+            adjust_selected(&mut panel, &audio_tx, &device_tx, true).unwrap();
+        }
+        assert!(audio_rx.try_recv().is_err());
+        assert!(!panel.edit_pending);
+    }
+
+    #[test]
+    fn layer_selection_targets_group_and_waits_for_acknowledgement() {
+        let mut patch = test_support::patch();
+        patch.synth_config.mode = SynthMode::QuadPoly;
+        let mut panel = test_support::panel(patch);
+        let (audio_tx, audio_rx) = mpsc::channel();
+        let (device_tx, _) = mpsc::channel();
+        panel.selected = 1;
+        adjust_selected(&mut panel, &audio_tx, &device_tx, true).unwrap();
+        assert_eq!(panel.editor.group(), VoiceGroup::First);
+        panel.selected = 6;
+        adjust_selected(&mut panel, &audio_tx, &device_tx, true).unwrap();
+        assert!(matches!(
+            audio_rx.try_recv(),
+            Ok(AudioCommand::Edit(EditCommand::Detune(
+                VoiceGroup::First,
+                _
+            )))
+        ));
+        assert!(panel.edit_pending);
+        adjust_selected(&mut panel, &audio_tx, &device_tx, true).unwrap();
+        assert!(audio_rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn envelope_layer_selector_targets_the_same_group_as_voice_controls() {
+        let mut patch = test_support::patch();
+        patch.synth_config.mode = SynthMode::QuadPoly;
+        let mut panel = test_support::panel(patch);
+        panel.menu = Menu::Envelope;
+        let (audio_tx, audio_rx) = mpsc::channel();
+        let (device_tx, _) = mpsc::channel();
+
+        adjust_selected(&mut panel, &audio_tx, &device_tx, true).unwrap();
+        adjust_selected(&mut panel, &audio_tx, &device_tx, true).unwrap();
+        assert_eq!(panel.editor.group(), VoiceGroup::Second);
+        assert!(audio_rx.try_recv().is_err());
+
+        panel.selected = 1;
+        adjust_selected(&mut panel, &audio_tx, &device_tx, true).unwrap();
+        assert!(matches!(
+            audio_rx.try_recv(),
+            Ok(AudioCommand::Edit(EditCommand::SetEnvelope(
+                VoiceGroup::Second,
+                EnvelopeParameter::Attack,
+                _
+            )))
+        ));
+        panel.menu = Menu::Voices;
+        assert_eq!(panel.editor.group(), VoiceGroup::Second);
+    }
+
+    #[test]
+    fn envelope_rows_dispatch_each_adsr_parameter() {
+        let mut panel = test_support::panel(test_support::patch());
+        panel.menu = Menu::Envelope;
+        let (audio_tx, audio_rx) = mpsc::channel();
+        let (device_tx, _) = mpsc::channel();
+        for row in 1..=4 {
+            panel.selected = row;
+            adjust_selected(&mut panel, &audio_tx, &device_tx, true).unwrap();
+            let command = audio_rx.try_recv().unwrap();
+            assert!(matches!(
+                (row, command),
+                (
+                    1,
+                    AudioCommand::Edit(EditCommand::SetEnvelope(_, EnvelopeParameter::Attack, _))
+                ) | (
+                    2,
+                    AudioCommand::Edit(EditCommand::SetEnvelope(_, EnvelopeParameter::Decay, _))
+                ) | (
+                    3,
+                    AudioCommand::Edit(EditCommand::SetEnvelope(_, EnvelopeParameter::Sustain, _))
+                ) | (
+                    4,
+                    AudioCommand::Edit(EditCommand::SetEnvelope(_, EnvelopeParameter::Release, _))
+                )
+            ));
+            panel.edit_pending = false;
+        }
+    }
+
+    #[test]
+    fn voice_gain_remains_editable_for_sample_and_fm_patches() {
+        let sample: Patch =
+            serde_json::from_str(include_str!("../soundbank/synth/patches/sf_flute.json")).unwrap();
+        let mut fm = test_support::patch();
+        fm.fm_config.enabled = true;
+        fm.synth_config.mode = SynthMode::QuadPoly;
+        for patch in [sample, fm] {
+            let mut panel = test_support::panel(patch);
+            let (audio_tx, audio_rx) = mpsc::channel();
+            let (device_tx, _) = mpsc::channel();
+            panel.selected = 8;
+            adjust_selected(&mut panel, &audio_tx, &device_tx, false).unwrap();
+            assert!(matches!(
+                audio_rx.try_recv(),
+                Ok(AudioCommand::Edit(EditCommand::VoiceVolume(
+                    VoiceGroup::All,
+                    _
+                )))
+            ));
+        }
+        assert_eq!(menu_item_count(Menu::Mixer), 1);
+    }
+
+    #[test]
+    fn browsing_can_continue_past_a_rejected_patch() {
+        let mut panel = test_support::panel(test_support::patch());
+        panel.menu = Menu::SavePatch;
+        let (audio_tx, audio_rx) = mpsc::channel();
+        let (device_tx, _) = mpsc::channel();
+        adjust_selected(&mut panel, &audio_tx, &device_tx, true).unwrap();
+        assert!(matches!(
+            audio_rx.try_recv(),
+            Ok(AudioCommand::Edit(EditCommand::LoadPatch(1)))
+        ));
+        assert_eq!(panel.patch_id, 0);
+        // A failed load clears pending without changing the active patch.
+        panel.edit_pending = false;
+        adjust_selected(&mut panel, &audio_tx, &device_tx, true).unwrap();
+        assert!(matches!(
+            audio_rx.try_recv(),
+            Ok(AudioCommand::Edit(EditCommand::LoadPatch(2)))
+        ));
+        assert_eq!(panel.patch_id, 0);
+    }
+
+    #[test]
+    fn fm_prevents_mode_changes_and_waveform_cycling_handles_empty_banks() {
+        let mut patch = test_support::patch();
+        patch.fm_config.enabled = true;
+        patch.synth_config.mode = SynthMode::QuadPoly;
+        let mut panel = test_support::panel(patch);
+        let (audio_tx, audio_rx) = mpsc::channel();
+        let (device_tx, _) = mpsc::channel();
+        adjust_selected(&mut panel, &audio_tx, &device_tx, true).unwrap();
+        assert!(audio_rx.try_recv().is_err());
+        assert_eq!(cycle_waveform(255, 0, true), 255);
+        assert_eq!(cycle_waveform(255, 2, true), 0);
     }
 }

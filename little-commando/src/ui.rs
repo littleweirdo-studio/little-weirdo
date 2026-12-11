@@ -1,6 +1,7 @@
 //! Ratatui rendering for the synth panel.
 
 use crate::audio::LIVE_SAMPLE_COUNT;
+use crate::editor::mode_name;
 use crate::input::keyboard_note;
 use crate::{Menu, SynthPanel};
 use little_weirdo::effects::filter::shelf_gain_db;
@@ -12,6 +13,14 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Axis, Block, Borders, Chart, Dataset, GraphType, List, ListItem, Paragraph, Tabs},
 };
+
+fn shown<T: std::fmt::Display>((value, mixed): (T, bool)) -> String {
+    if mixed {
+        "mixed".to_owned()
+    } else {
+        value.to_string()
+    }
+}
 
 fn on_off(enabled: bool) -> &'static str {
     if enabled { "[✔]" } else { "[ ]" }
@@ -195,6 +204,8 @@ pub(crate) fn draw_panel(frame: &mut ratatui::Frame<'_>, panel: &SynthPanel) {
         frame.render_widget(key, *key_area);
     }
 
+    let editor = &panel.editor;
+    let patch = &editor.patch;
     let values = match panel.menu {
         Menu::Fm => vec![
             format!("└──FM Synthesis           : {}", on_off(panel.fm_enabled)),
@@ -209,18 +220,66 @@ pub(crate) fn draw_panel(frame: &mut ratatui::Frame<'_>, panel: &SynthPanel) {
                 panel.modulation_depth_hz
             ),
         ],
-        Menu::Voices => vec![
-            format!(
-                "├─ Voice waveform ({:03})   : {:03}",
-                panel.waveform_count, panel.selected_voice
-            ),
-            format!(
-                "├─ Glide                  : {}",
-                on_off(panel.glide_enabled)
-            ),
-            format!("├─ Glide time             : {:03} ms", panel.glide_rate_ms),
-            format!("└─ Noise                  : {:?}", panel.selected_noise),
-        ],
+        Menu::Voices => {
+            let disabled = if editor.oscillator_controls_enabled() {
+                ""
+            } else {
+                " (unavailable)"
+            };
+            let glide = editor.value(|i| patch.voices[i].glide);
+            let noise = editor.value(|i| patch.voices[i].noise);
+            vec![
+                format!(
+                    "├─ Synth mode             : {}{}",
+                    mode_name(patch.synth_config.mode),
+                    if patch.fm_config.enabled {
+                        " (FM fixed)"
+                    } else {
+                        ""
+                    }
+                ),
+                format!("├─ Edit layer             : {}", editor.layer_label()),
+                format!(
+                    "├─ Voice waveform ({:03})   : {}{}",
+                    panel.waveform_count,
+                    shown(editor.value(|i| patch.voices[i].soundbank_index)),
+                    disabled
+                ),
+                format!(
+                    "├─ Glide                  : {}{}",
+                    if glide.1 { "mixed" } else { on_off(glide.0) },
+                    disabled
+                ),
+                format!(
+                    "├─ Glide time             : {} ms{}",
+                    shown(editor.value(|i| patch.voices[i].glide_rate)),
+                    disabled
+                ),
+                format!(
+                    "├─ Noise                  : {}{}",
+                    if noise.1 {
+                        "mixed".to_owned()
+                    } else {
+                        format!("{:?}", noise.0)
+                    },
+                    disabled
+                ),
+                format!(
+                    "├─ Detune                 : {} semitones{}",
+                    shown(editor.value(|i| patch.voices[i].detune)),
+                    disabled
+                ),
+                format!(
+                    "├─ Frequency detune       : {} Hz{}",
+                    shown(editor.value(|i| patch.voices[i].freq_detune)),
+                    disabled
+                ),
+                format!(
+                    "└─ Voice gain             : {}%",
+                    shown(editor.value(|i| patch.mixer_config.gain_voices[i]))
+                ),
+            ]
+        }
         Menu::Effects => vec![
             format!("├──Delay          : {}", on_off(panel.delay_enabled)),
             format!("│   ├─ Time       : {} ms", panel.delay_time_ms),
@@ -265,10 +324,23 @@ pub(crate) fn draw_panel(frame: &mut ratatui::Frame<'_>, panel: &SynthPanel) {
             ),
         ],
         Menu::Envelope => vec![
-            format!("├─ Attack     : {} ms", panel.attack_time_ms),
-            format!("├─ Decay      : {} ms", panel.decay_time_ms),
-            format!("├─ Sustain    : {}%", panel.sustain_level),
-            format!("└─ Release    : {} ms", panel.release_time_ms),
+            format!("├─ Edit layer : {}", editor.layer_label()),
+            format!(
+                "├─ Attack     : {} ms",
+                shown(editor.envelope_value(|i| patch.envelops[i].attack_time))
+            ),
+            format!(
+                "├─ Decay      : {} ms",
+                shown(editor.envelope_value(|i| patch.envelops[i].decay_time))
+            ),
+            format!(
+                "├─ Sustain    : {}%",
+                shown(editor.envelope_value(|i| patch.envelops[i].sustain_level))
+            ),
+            format!(
+                "└─ Release    : {} ms",
+                shown(editor.envelope_value(|i| patch.envelops[i].release_time))
+            ),
         ],
         Menu::Live => Vec::new(),
         Menu::Devices => vec![
@@ -288,10 +360,7 @@ pub(crate) fn draw_panel(frame: &mut ratatui::Frame<'_>, panel: &SynthPanel) {
             ),
         ],
         Menu::SavePatch => vec![format!("└──Patch Name   : {}", panel.patch_name)],
-        Menu::Mixer => vec![
-            format!("├──Main gain    : {}", panel.main_gain),
-            format!("└──Voice gain   : {}", panel.voice_gain),
-        ],
+        Menu::Mixer => vec![format!("└──Main gain    : {}", panel.main_gain)],
         Menu::Routing => vec![
             format!(
                 "├──LFO to Filter      : {}",
@@ -322,21 +391,44 @@ pub(crate) fn draw_panel(frame: &mut ratatui::Frame<'_>, panel: &SynthPanel) {
     };
     let items = values
         .iter()
-        .map(|value| ListItem::new(value.as_str()))
+        .enumerate()
+        .map(|(index, value)| {
+            let disabled = match panel.menu {
+                Menu::Voices => {
+                    (index == 0 && patch.fm_config.enabled)
+                        || (index == 1 && editor.layer_count() == 0)
+                        || ((2..=7).contains(&index) && !editor.oscillator_controls_enabled())
+                }
+                Menu::Envelope => index == 0 && editor.layer_count() == 0,
+                Menu::Fm => {
+                    matches!(
+                        patch.source,
+                        little_weirdo::synth::patch::SoundSource::Samples(_)
+                    ) || (index > 0 && !patch.fm_config.enabled)
+                }
+                _ => false,
+            };
+            let item = ListItem::new(value.as_str());
+            if disabled {
+                item.style(Style::default().fg(Color::DarkGray))
+            } else {
+                item
+            }
+        })
         .collect::<Vec<_>>();
     let settings = List::new(items)
         .block(
             Block::default()
                 .title(match panel.menu {
-                    Menu::Fm => "▀▀▀▀ FM PARAMETERS ",
-                    Menu::Voices => "▀▀▀▀ VOICES ",
-                    Menu::Effects => "▀▀▀▀ EFFECTS ",
-                    Menu::Envelope => "▀▀▀▀ ENVELOPE ",
-                    Menu::Live => "▀▀▀▀ LIVE AUDIO ",
-                    Menu::Devices => "▀▀▀▀ DEVICES ",
-                    Menu::SavePatch => "▀▀▀▀ PATCHES ",
-                    Menu::Mixer => "▀▀▀▀ MIXER ",
-                    Menu::Routing => "▀▀▀▀ ROUTING ",
+                    Menu::Fm => "▀▀▀▀ FM PARAMETERS ".to_owned(),
+                    Menu::Voices => "▀▀▀▀ VOICES ".to_owned(),
+                    Menu::Effects => "▀▀▀▀ EFFECTS ".to_owned(),
+                    Menu::Envelope => format!("▀▀▀▀ ENVELOPE — LAYER {} ", editor.layer_label()),
+                    Menu::Live => "▀▀▀▀ LIVE AUDIO ".to_owned(),
+                    Menu::Devices => "▀▀▀▀ DEVICES ".to_owned(),
+                    Menu::SavePatch => "▀▀▀▀ PATCHES ".to_owned(),
+                    Menu::Mixer => "▀▀▀▀ MIXER ".to_owned(),
+                    Menu::Routing => "▀▀▀▀ ROUTING ".to_owned(),
                 })
                 .borders(Borders::ALL),
         )
@@ -398,10 +490,16 @@ pub(crate) fn draw_panel(frame: &mut ratatui::Frame<'_>, panel: &SynthPanel) {
             .direction(Direction::Horizontal)
             .constraints([Constraint::Percentage(42), Constraint::Percentage(58)])
             .split(layout[3]);
-        let attack = panel.attack_time_ms as f64;
-        let decay = panel.decay_time_ms as f64;
-        let sustain = panel.sustain_level as f64 / 100.0;
-        let release = panel.release_time_ms as f64;
+        // When settings are mixed, the graph previews the first voice in the group.
+        let attack = f64::from(editor.envelope_value(|i| patch.envelops[i].attack_time).0);
+        let decay = f64::from(editor.envelope_value(|i| patch.envelops[i].decay_time).0);
+        let sustain = f64::from(
+            editor
+                .envelope_value(|i| patch.envelops[i].sustain_level)
+                .0
+                .clamp(0, 100),
+        ) / 100.0;
+        let release = f64::from(editor.envelope_value(|i| patch.envelops[i].release_time).0);
         let sustain_duration = (attack + decay + release).max(100.0);
         let sustain_end = attack + decay + sustain_duration;
         let release_end = sustain_end + release;
@@ -421,7 +519,7 @@ pub(crate) fn draw_panel(frame: &mut ratatui::Frame<'_>, panel: &SynthPanel) {
         ])
         .block(
             Block::default()
-                .title(" ADSR ENVELOPE ")
+                .title(" ADSR ENVELOPE — FIRST VOICE IF MIXED ")
                 .borders(Borders::ALL),
         )
         .x_axis(
@@ -458,13 +556,20 @@ pub(crate) fn draw_panel(frame: &mut ratatui::Frame<'_>, panel: &SynthPanel) {
         };
         let chart = draw_waveform(panel, waveform_index, waveform_name);
         frame.render_widget(chart, content[1]);
-    } else if panel.menu == Menu::Voices && panel.selected == 0 {
+    } else if panel.menu == Menu::Voices
+        && panel.selected == 2
+        && editor.oscillator_controls_enabled()
+    {
         let content = Layout::default()
             .direction(Direction::Horizontal)
             .constraints([Constraint::Percentage(42), Constraint::Percentage(58)])
             .split(layout[3]);
         frame.render_stateful_widget(settings, content[0], &mut state);
-        let chart = draw_waveform(panel, panel.selected_voice, String::new());
+        let chart = draw_waveform(
+            panel,
+            editor.value(|i| patch.voices[i].soundbank_index).0,
+            String::new(),
+        );
         frame.render_widget(chart, content[1]);
     } else if panel.menu == Menu::Routing
         && (panel.selected == 5
@@ -505,7 +610,10 @@ pub(crate) fn draw_panel(frame: &mut ratatui::Frame<'_>, panel: &SynthPanel) {
 }
 
 fn draw_waveform(panel: &SynthPanel, waveform_index: u8, waveform_name: String) -> Chart<'_> {
-    let samples = &panel.waveform_plots[waveform_index as usize];
+    let samples = panel
+        .waveform_plots
+        .get(usize::from(waveform_index))
+        .map_or(&[][..], Vec::as_slice);
 
     Chart::new(vec![
         Dataset::default()
@@ -524,7 +632,7 @@ fn draw_waveform(panel: &SynthPanel, waveform_index: u8, waveform_name: String) 
             .bounds([0.0, samples.len().saturating_sub(1) as f64])
             .labels(vec![
                 Span::raw("0"),
-                Span::raw(format!("{}", samples.len() - 1)),
+                Span::raw(format!("{}", samples.len().saturating_sub(1))),
             ]),
     )
     .y_axis(Axis::default().bounds([-1.0, 1.0]).labels(vec![
@@ -532,4 +640,69 @@ fn draw_waveform(panel: &SynthPanel, waveform_index: u8, waveform_name: String) 
         Span::raw("0"),
         Span::raw("1"),
     ]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support;
+    use little_weirdo::synth::patch::{Patch, SynthMode};
+    use ratatui::{Terminal, backend::TestBackend};
+
+    fn render(panel: &SynthPanel, width: u16, height: u16) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal.draw(|frame| draw_panel(frame, panel)).unwrap();
+        terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect()
+    }
+
+    #[test]
+    fn mode_layer_and_mixed_values_are_visible() {
+        let mut patch = test_support::patch();
+        patch.synth_config.mode = SynthMode::QuadPoly;
+        patch.voices[0].detune = 1;
+        patch.voices[2].detune = 2;
+        let mut panel = test_support::panel(patch);
+        panel.editor.step_layer(true);
+        let screen = render(&panel, 140, 50);
+        assert!(screen.contains("Quad"));
+        assert!(screen.contains("1 / 2"));
+        assert!(screen.contains("mixed"));
+        assert!(screen.contains("Voice gain"));
+        panel.menu = Menu::Envelope;
+        let screen = render(&panel, 140, 50);
+        assert!(screen.contains("ENVELOPE — LAYER 1 / 2"));
+        assert!(screen.contains("Edit layer"));
+        panel.menu = Menu::Mixer;
+        let screen = render(&panel, 140, 50);
+        assert!(screen.contains("Main gain"));
+        assert!(!screen.contains("Voice gain"));
+    }
+
+    #[test]
+    fn sample_controls_are_marked_unavailable_and_small_terminals_render() {
+        let patch: Patch =
+            serde_json::from_str(include_str!("../soundbank/synth/patches/sf_flute.json")).unwrap();
+        let panel = test_support::panel(patch);
+        let screen = render(&panel, 140, 50);
+        assert!(screen.contains("Voice waveform"));
+        assert!(screen.contains("unavailable"));
+        render(&panel, 40, 18);
+    }
+
+    #[test]
+    fn sentinel_waveforms_do_not_crash_the_graph() {
+        let mut patch = test_support::patch();
+        for voice in &mut patch.voices {
+            voice.soundbank_index = 255;
+        }
+        let mut panel = test_support::panel(patch);
+        panel.selected = 2;
+        render(&panel, 140, 50);
+    }
 }

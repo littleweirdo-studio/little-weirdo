@@ -1,6 +1,6 @@
 //! Audio stream lifecycle and live-output capture.
 
-use crate::{AudioCommand, commands::process_command};
+use crate::{AudioCommand, EditFeedback, commands::process_command};
 use cpal::{
     Device, Sample, Stream, StreamConfig,
     traits::{DeviceTrait, StreamTrait},
@@ -55,6 +55,7 @@ pub(crate) fn build_audio_stream(
     synth: Arc<Mutex<synth::Synth>>,
     live_audio: Arc<LiveAudio>,
     audio_rx: Arc<Mutex<mpsc::Receiver<AudioCommand>>>,
+    edit_tx: mpsc::SyncSender<EditFeedback>,
 ) -> anyhow::Result<Stream> {
     let channels = config.channels as usize;
     let stream = device.build_output_stream(
@@ -67,7 +68,10 @@ pub(crate) fn build_audio_stream(
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             for command in commands.try_iter() {
-                process_command(&mut synth, command);
+                if let Some(feedback) = process_command(&mut synth, command) {
+                    // The UI allows only one outstanding edit. Disconnection means it exited.
+                    let _ = edit_tx.try_send(feedback);
+                }
             }
             drop(commands);
             for frame in data.chunks_mut(channels) {

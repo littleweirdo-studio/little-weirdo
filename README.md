@@ -45,6 +45,19 @@ cargo add little_weirdo
 
 Just run the [Little Commando](little-commando/) terminal application with `cargo run -p little-commando`!
 
+In **ADD/SUB VOICE**, select the synth mode and an edit layer with the arrow keys.
+Mono has eight layers per note, Bi has four, Quad has two, and Octo has one.
+Choose **All** to edit every layer together. Voice gain is in **ADD/SUB VOICE**;
+the same layer selector is also available in **ENVELOPE**. The selection is
+shared between both screens. `mixed` means the selected voices have different
+values. Editing a mixed value sets it for the entire selection. The envelope
+chart previews the first voice when values differ. Changing the mode stops
+active notes.
+
+FM fixes the mode to Quad and uses its own waveform controls. Sample-based
+patches, including SoundFont-derived patches, disable oscillator-only controls;
+their mode, envelopes and gain remain editable. Press `s` to save a patch.
+
 ![](terminal_example.png)
 
 

@@ -3,9 +3,10 @@
 use cpal::StreamConfig;
 use cpal::traits::{DeviceTrait, HostTrait};
 use little_weirdo::effects::filter::{FilterConfig, FilterSlope};
+use little_weirdo::synth::control::VoiceGroup;
 use little_weirdo::synth::data::patches::{BoxedPatch, BoxedPatches, Patches};
 use little_weirdo::synth::noise::NoiseKind;
-use little_weirdo::synth::patch::Patch;
+use little_weirdo::synth::patch::{Patch, SynthMode};
 use little_weirdo::synth::sample_voice::{BoxedSample, BoxedSamples};
 use little_weirdo::synth::{
     self,
@@ -24,10 +25,14 @@ use std::{
 mod app;
 mod audio;
 mod commands;
+mod editor;
 mod input;
 mod midi;
 mod save;
 mod ui;
+
+#[cfg(test)]
+mod test_support;
 
 use app::run_terminal_ui;
 use audio::{LiveAudio, build_audio_stream};
@@ -87,23 +92,37 @@ enum Menu {
     SavePatch,
 }
 
+#[derive(Clone, Copy)]
+enum EditCommand {
+    SetMode(SynthMode),
+    ToggleFm(bool),
+    LoadPatch(u8),
+    SetEnvelope(VoiceGroup, EnvelopeParameter, u16),
+    ChangeVoice(VoiceGroup, u8),
+    ToggleGlide(VoiceGroup, bool),
+    AdjustGlide(VoiceGroup, u8),
+    ChangeNoise(VoiceGroup, NoiseKind),
+    Detune(VoiceGroup, i8),
+    FrequencyDetune(VoiceGroup, i8),
+    VoiceVolume(VoiceGroup, u8),
+}
+
+#[derive(Clone, Copy)]
+struct EditFeedback {
+    command: EditCommand,
+    accepted: bool,
+}
+
 enum AudioCommand {
     Midi(MidiMessage),
     NoteOn(u8, u8),
     NoteOff(u8),
+    Edit(EditCommand),
     AdjustFm(FmParameter, bool),
     AdjustEffect(EffectParameter, bool),
     SelectFilter(bool),
     ToggleEffect(EffectToggle),
-    SetEnvelope(EnvelopeParameter, u16),
-    ToggleFm(bool),
-    ChangeVoice(u8),
-    ToggleGlide(bool),
-    AdjustGlide(u8),
-    ChangeNoise(NoiseKind),
-    LoadPatch(u8),
     AdjustMainVolume(u8),
-    AdjustVoiceVolume(u8),
     AdjustLFO(u8, u8, u16),
     AdjustRoutingLFO(i8, i8, u16),
 }
@@ -144,10 +163,8 @@ struct SynthPanel {
     distortion_enabled: bool,
     distortion_kind: u8,
     distortion_threshold: u16,
-    attack_time_ms: u16,
-    decay_time_ms: u16,
-    sustain_level: u8,
-    release_time_ms: u16,
+    editor: editor::Editor,
+    edit_pending: bool,
     keyboard_octave_shift: i8,
     held_keyboard_notes: HashSet<u8>,
     audio_devices: Vec<String>,
@@ -155,14 +172,10 @@ struct SynthPanel {
     midi_ports: Vec<String>,
     selected_midi_port: usize,
     device_status: String,
-    selected_voice: u8,
-    glide_enabled: bool,
-    glide_rate_ms: u8,
-    selected_noise: NoiseKind,
     patch_name: String,
     patch_id: u8,
+    patch_cursor: u8,
     patch_count: u8,
-    patches: Arc<BoxedPatches>,
     lfo_to_filter: i8,
     lfo_to_freq: i8,
     lfo_to_balance: i8,
@@ -170,7 +183,6 @@ struct SynthPanel {
     lfo_waveform: [u8; 4],
     lfo_time: [u16; 4],
     main_gain: u8,
-    voice_gain: u8,
 }
 
 fn main() -> anyhow::Result<()> {
@@ -288,12 +300,13 @@ fn main() -> anyhow::Result<()> {
         .get_patches_reference(0)
         .ok_or_else(|| anyhow::anyhow!("the bundled patch bank is empty"))?;
     let fm = first_patch.fm_config;
-    let envelope = first_patch.envelops[0];
 
     let live_audio = Arc::new(LiveAudio::new());
 
     let (audio_tx, audio_rx) = mpsc::channel::<AudioCommand>();
     let audio_rx = Arc::new(Mutex::new(audio_rx));
+    // Only one edit is in flight, so one nonblocking acknowledgement is enough.
+    let (edit_tx, edit_rx) = mpsc::sync_channel::<EditFeedback>(1);
     let (device_tx, device_rx) = mpsc::channel::<DeviceCommand>();
     let (status_tx, status_rx) = mpsc::channel::<String>();
     let midi_ports = midi_input_port_names();
@@ -347,6 +360,7 @@ fn main() -> anyhow::Result<()> {
         Arc::clone(&synth),
         Arc::clone(&live_audio),
         Arc::clone(&audio_rx),
+        edit_tx.clone(),
     )?;
     let midi_audio_tx = audio_tx.clone();
     let manager_live_audio = Arc::clone(&live_audio);
@@ -373,6 +387,7 @@ fn main() -> anyhow::Result<()> {
                                 Arc::clone(&manager_synth),
                                 Arc::clone(&manager_live_audio),
                                 Arc::clone(&audio_rx),
+                                edit_tx.clone(),
                             )
                         });
                     match new_stream {
@@ -438,10 +453,13 @@ fn main() -> anyhow::Result<()> {
         distortion_enabled: patch.overdrive_config.enabled,
         distortion_kind,
         distortion_threshold,
-        attack_time_ms: envelope.attack_time,
-        decay_time_ms: envelope.decay_time,
-        sustain_level: envelope.sustain_level.clamp(0, 100) as u8,
-        release_time_ms: envelope.release_time,
+        editor: editor::Editor::new({
+            let mut synth = synth
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            synth.control().get_current_patch()
+        }),
+        edit_pending: false,
         keyboard_octave_shift: 0,
         held_keyboard_notes: HashSet::new(),
         audio_devices,
@@ -449,16 +467,11 @@ fn main() -> anyhow::Result<()> {
         midi_ports,
         selected_midi_port,
         device_status: initial_audio_name,
-        selected_voice: patch.voices[0].soundbank_index,
-        glide_enabled: patch.voices[0].glide,
-        glide_rate_ms: patch.voices[0].glide_rate,
-        selected_noise: NoiseKind::None,
         patch_name: patch.name.clone(),
         patch_count: amount_of_patches,
         patch_id: 0,
-        patches: Arc::clone(&patches),
+        patch_cursor: 0,
         main_gain: patch.mixer_config.gain_main,
-        voice_gain: patch.mixer_config.gain_voices[0],
         lfo_to_filter: patch.routering_config.lfo_to_filter,
         lfo_to_freq: patch.routering_config.lfo_to_freq,
         lfo_to_balance: patch.routering_config.lfo_to_balance,
@@ -478,7 +491,7 @@ fn main() -> anyhow::Result<()> {
     };
     let patch_dir = base_path.join("soundbank").join("synth").join("patches");
     let ui_result = run_terminal_ui(
-        &mut panel, &audio_tx, &device_tx, &status_rx, &synth, &patch_dir,
+        &mut panel, &audio_tx, &device_tx, &status_rx, &edit_rx, &synth, &patch_dir,
     );
     drop(device_tx);
     audio_thread

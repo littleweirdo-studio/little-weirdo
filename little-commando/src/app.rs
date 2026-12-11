@@ -1,11 +1,12 @@
 //! Terminal setup, event loop and application wiring.
 
 use crate::input::{
-    adjust_selected, computer_key_index, keyboard_note, menu_item_count, shift_keyboard_octave,
+    adjust_selected, apply_loaded_patch, computer_key_index, keyboard_note, menu_item_count,
+    shift_keyboard_octave,
 };
 use crate::save::save_patch;
 use crate::ui::draw_panel;
-use crate::{AudioCommand, DeviceCommand, Menu, SynthPanel};
+use crate::{AudioCommand, DeviceCommand, EditCommand, EditFeedback, Menu, SynthPanel};
 use crossterm::{
     event::{
         self, Event, KeyCode, KeyEventKind, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags,
@@ -27,6 +28,7 @@ pub(crate) fn run_terminal_ui(
     audio_tx: &mpsc::Sender<AudioCommand>,
     device_tx: &mpsc::Sender<DeviceCommand>,
     status_rx: &mpsc::Receiver<String>,
+    edit_rx: &mpsc::Receiver<EditFeedback>,
     synth: &Arc<Mutex<synth::Synth>>,
     patch_dir: &Path,
 ) -> anyhow::Result<()> {
@@ -44,7 +46,7 @@ pub(crate) fn run_terminal_ui(
         panel,
         audio_tx,
         device_tx,
-        status_rx,
+        (status_rx, edit_rx),
         synth,
         patch_dir,
     );
@@ -63,14 +65,55 @@ fn event_loop(
     panel: &mut SynthPanel,
     audio_tx: &mpsc::Sender<AudioCommand>,
     device_tx: &mpsc::Sender<DeviceCommand>,
-    status_rx: &mpsc::Receiver<String>,
+    receivers: (&mpsc::Receiver<String>, &mpsc::Receiver<EditFeedback>),
     synth: &Arc<Mutex<synth::Synth>>,
     patch_dir: &Path,
 ) -> anyhow::Result<()> {
+    let (status_rx, edit_rx) = receivers;
     let mut held_notes = HashSet::new();
     loop {
         while let Ok(status) = status_rx.try_recv() {
             panel.device_status = status;
+        }
+        if let Ok(feedback) = edit_rx.try_recv() {
+            panel.edit_pending = false;
+            if feedback.accepted {
+                let patch = {
+                    let mut synth = synth
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    synth.control().get_current_patch()
+                };
+                let reset_layer = matches!(
+                    feedback.command,
+                    EditCommand::SetMode(_) | EditCommand::ToggleFm(_) | EditCommand::LoadPatch(_)
+                );
+                if let EditCommand::LoadPatch(index) = feedback.command {
+                    panel.patch_id = index;
+                    apply_loaded_patch(panel, &patch);
+                }
+                panel.fm_enabled = patch.fm_config.enabled;
+                panel.editor.replace_patch(patch, reset_layer);
+                if reset_layer {
+                    for note in held_notes.drain() {
+                        audio_tx.send(AudioCommand::NoteOff(note))?;
+                    }
+                    panel.held_keyboard_notes.clear();
+                    panel.device_status = match feedback.command {
+                        EditCommand::LoadPatch(_) => {
+                            format!("Loaded {}; active notes stopped", panel.patch_name)
+                        }
+                        _ => "Mode changed; active notes stopped".into(),
+                    };
+                }
+            } else {
+                panel.device_status = match feedback.command {
+                    EditCommand::LoadPatch(index) => {
+                        format!("Patch {index} rejected; current patch unchanged")
+                    }
+                    _ => "Edit rejected; synth unchanged".into(),
+                };
+            }
         }
         terminal.draw(|frame| draw_panel(frame, panel))?;
         if !event::poll(Duration::from_millis(100))? {
@@ -125,6 +168,9 @@ fn event_loop(
             }
             KeyCode::Left => adjust_selected(panel, audio_tx, device_tx, false)?,
             KeyCode::Right => adjust_selected(panel, audio_tx, device_tx, true)?,
+            KeyCode::Char('s') if panel.edit_pending => {
+                panel.device_status = "Wait for the current edit before saving".into();
+            }
             KeyCode::Char('s') => {
                 let patch = {
                     let mut synth = synth
