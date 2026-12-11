@@ -417,95 +417,120 @@ impl Synth {
         }
     }
 
-    ///
     /// Generates a stereo audio sample by processing all voices and applying effects.
-    /// This function should be called every time an audio device requests a new sample.
+    ///
+    /// This function should be called every time an audio device requests a new
+    /// sample.
     ///
     /// # Returns
-    /// An array containing left and right channel samples
+    /// An array containing the left and right channel samples.
     fn clock(&mut self) -> [i16; 2] {
-        // Pre-allocate arrays for generated signals
+        let mut voice_outputs = [0; AMOUNT_OF_VOICES];
+        let mut envelope_outputs = [0; AMOUNT_OF_VOICES];
+        let mut lfo_outputs = [0; AMOUNT_OF_VOICES / 2];
 
-        let mut generate_voices: [i16; AMOUNT_OF_VOICES] = [0; AMOUNT_OF_VOICES];
-        let mut generate_lfos: [i16; AMOUNT_OF_VOICES / 2] = [0; AMOUNT_OF_VOICES / 2];
-        let mut generate_env: [u32; AMOUNT_OF_VOICES] = [0; AMOUNT_OF_VOICES];
-        let mut sound_mixing: [i16; AMOUNT_OF_OUTPUT_CHANNELS] = [0; AMOUNT_OF_OUTPUT_CHANNELS];
-        let mut voice_mix: i32 = 0;
-        let mut mono_sound: i16;
+        self.render_voices(&mut voice_outputs);
+        self.render_envelopes(&mut envelope_outputs);
+        self.render_lfos(&mut lfo_outputs);
+        self.apply_voice_lfo(&mut voice_outputs, &lfo_outputs);
 
-        // FM uses adjacent oscillator slots as carrier/modulator pairs.
+        let mono_sound = self.mix_voices(&voice_outputs, &envelope_outputs);
+        self.apply_filter_lfo(&lfo_outputs);
+        let mono_sound = self.apply_effects(mono_sound);
+        self.pan(mono_sound, &lfo_outputs)
+    }
+
+    /// Renders one sample from each oscillator or sample voice.
+    fn render_voices(&mut self, output: &mut [i16; AMOUNT_OF_VOICES]) {
         if let Some(sample_voices) = self.sample_voices.as_mut() {
-            for (output, voice) in generate_voices.iter_mut().zip(sample_voices.iter_mut()) {
-                *output = voice.clock(None);
+            for (slot, voice) in output.iter_mut().zip(sample_voices.iter_mut()) {
+                *slot = voice.clock(None);
             }
         } else if self.fm_config.enabled {
+            // FM uses adjacent oscillator slots as carrier/modulator pairs.
             for carrier_index in (0..AMOUNT_OF_VOICES).step_by(2) {
                 let modulator = self.voices[carrier_index + 1].clock(None) as i64;
                 let offset = (modulator * self.fm_config.modulation_depth_hz as i64 * 5
                     / i16::MAX as i64) as i32;
-                generate_voices[carrier_index] =
+                output[carrier_index] =
                     self.voices[carrier_index].clock_with_frequency_offset(offset);
-                generate_voices[carrier_index + 1] = 0;
+                output[carrier_index + 1] = 0;
             }
         } else {
-            for (i, voice) in self.voices.iter_mut().enumerate() {
-                generate_voices[i] = voice.clock(None);
+            for (slot, voice) in output.iter_mut().zip(self.voices.iter_mut()) {
+                *slot = voice.clock(None);
             }
         }
-        for (envelope, env_output) in self.envelops.iter_mut().zip(generate_env.iter_mut()) {
-            *env_output = envelope.clock_fixed();
+    }
+
+    /// Advances all envelope generators for one sample.
+    fn render_envelopes(&mut self, output: &mut [u32; AMOUNT_OF_VOICES]) {
+        for (envelope, slot) in self.envelops.iter_mut().zip(output.iter_mut()) {
+            *slot = envelope.clock_fixed();
         }
+    }
 
-        // Process LFOs
-
-        for (i, lfo) in self.lfo.iter_mut().enumerate().take(AMOUNT_OF_VOICES / 2) {
+    /// Advances all LFOs and converts their bipolar output to 0..=100.
+    fn render_lfos(&mut self, output: &mut [i16; AMOUNT_OF_VOICES / 2]) {
+        for (lfo, slot) in self.lfo.iter_mut().zip(output.iter_mut()) {
             let lfo_output = lfo.clock(None) as i32;
             let lfo_percentage = ((lfo_output + i16::MAX as i32) as u32 * 100) / u16::MAX as u32;
-            generate_lfos[i] = lfo_percentage as i16;
+            *slot = lfo_percentage as i16;
         }
+    }
 
-        for (i, voice_output) in generate_voices.iter_mut().enumerate() {
+    /// Applies routed voice LFOs before envelopes and mixer gain.
+    fn apply_voice_lfo(
+        &self,
+        voices: &mut [i16; AMOUNT_OF_VOICES],
+        lfos: &[i16; AMOUNT_OF_VOICES / 2],
+    ) {
+        for (i, voice_output) in voices.iter_mut().enumerate() {
             if self.fm_config.enabled && i % 2 == 1 {
                 continue;
             }
             if let Some(lfo_index) = lfo_route(self.router.config.lfo_to_voice[i]) {
-                *voice_output = math::percentage(*voice_output, generate_lfos[lfo_index]);
+                *voice_output = math::percentage(*voice_output, lfos[lfo_index]);
             }
         }
+    }
 
-        // Run and route voices through envelopes and apply gain
-        for (i, voice_output) in generate_voices.iter_mut().enumerate() {
+    /// Applies envelopes, velocity, pitch validity and mixer gain to each voice.
+    fn mix_voices(
+        &self,
+        voices: &[i16; AMOUNT_OF_VOICES],
+        envelopes: &[u32; AMOUNT_OF_VOICES],
+    ) -> i16 {
+        let mut voice_mix = 0_i32;
+        for (i, &voice_output) in voices.iter().enumerate() {
             if self.fm_config.enabled && i % 2 == 1 {
                 continue;
             }
-            *voice_output = math::envelope_level(
-                *voice_output,
-                if self.fm_config.enabled {
-                    generate_env[i]
-                } else {
-                    generate_env[self.router.config.voices_to_envelop[i] as usize]
-                },
-            );
-            // Use per-voice velocity instead of global self.velocity
-            *voice_output = math::percentage(*voice_output, self.voice_velocities[i] as i16);
+            let envelope_index = if self.fm_config.enabled {
+                i
+            } else {
+                usize::from(self.router.config.voices_to_envelop[i])
+            };
+            let mut output = math::envelope_level(voice_output, envelopes[envelope_index]);
+            output = math::percentage(output, self.voice_velocities[i] as i16);
             if !self.voice_pitch_valid[i] {
-                *voice_output = 0;
+                output = 0;
             }
-            *voice_output = self.mixer.apply_voice_gain(
-                *voice_output,
+            output = self.mixer.apply_voice_gain(
+                output,
                 self.mixer.config.gain_voices[if self.fm_config.enabled { 0 } else { i }],
             );
-            voice_mix += *voice_output as i32;
+            voice_mix += output as i32;
         }
-        mono_sound = voice_mix.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+        voice_mix.clamp(i16::MIN as i32, i16::MAX as i32) as i16
+    }
 
-        // Apply filter effect
+    /// Routes the LFO cutoff to the internal filter for the current sample.
+    fn apply_filter_lfo(&mut self, lfos: &[i16; AMOUNT_OF_VOICES / 2]) {
         if self.sample_voices.is_none() {
             if let Some(lfo_index) = lfo_route(self.router.config.lfo_to_freq) {
-                self.voices[0].manipulate_freq(
-                    generate_lfos[lfo_index] as u8,
-                    self.router.config.lfo_to_freq_amount,
-                );
+                self.voices[0]
+                    .manipulate_freq(lfos[lfo_index] as u8, self.router.config.lfo_to_freq_amount);
             }
         }
         self.lfo_filter_cutoff = None;
@@ -516,7 +541,7 @@ impl Synth {
                 None
             };
         if let Some(lfo_index) = filter_lfo {
-            let lfo_filter = 1_000 + math::percentage(10_000, generate_lfos[lfo_index]);
+            let lfo_filter = 1_000 + math::percentage(10_000, lfos[lfo_index]);
             self.lfo_filter_cutoff = Some(lfo_filter as u16);
             if self.internal_filter_config.enabled
                 && self.filter.config.cutoff_frequency != lfo_filter as u16
@@ -530,33 +555,32 @@ impl Synth {
         {
             self.filter.reload(self.internal_filter_config);
         }
+    }
 
-        // Apply final effects
-        mono_sound = self.overdrive.clock(mono_sound);
-        mono_sound = self.bitcrunch.clock(mono_sound);
-        mono_sound = self.delay.clock(mono_sound);
-        mono_sound = self.flanger.clock(mono_sound);
+    /// Runs the mono signal through the effect chain and output gain.
+    fn apply_effects(&mut self, mono_sound: i16) -> i16 {
+        let mut output = self.overdrive.clock(mono_sound);
+        output = self.bitcrunch.clock(output);
+        output = self.delay.clock(output);
+        output = self.flanger.clock(output);
+        output = self.filter.clock(output);
+        output = Mixer::apply_output_gain(output, self.mixer.config.gain_main as u16);
+        Mixer::apply_output_gain(output, self.digital_gain)
+    }
 
-        // Apply filter to mixed signal
-        mono_sound = self.filter.clock(mono_sound);
-        mono_sound = Mixer::apply_output_gain(mono_sound, self.mixer.config.gain_main as u16);
-        mono_sound = Mixer::apply_output_gain(mono_sound, self.digital_gain);
-
-        // Apply panning
-        let mut pan_percentage = self.mixer.config.balance; // pan_value is already in percentage (-100 to 100)
-        let mut left_percentage = (100 - pan_percentage.max(0)).min(100);
-        let mut right_percentage = (100 + pan_percentage.min(0)).max(0);
-
+    /// Converts the mono signal to stereo and applies panning modulation.
+    fn pan(&self, mono_sound: i16, lfos: &[i16; AMOUNT_OF_VOICES / 2]) -> [i16; 2] {
+        let mut pan_percentage = self.mixer.config.balance;
         if let Some(lfo_index) = lfo_route(self.router.config.lfo_to_balance) {
-            pan_percentage = (generate_lfos[lfo_index] * 2 - 100) as i8;
-            left_percentage = (100 - pan_percentage.max(0)).min(100);
-            right_percentage = (100 + pan_percentage.min(0)).max(0);
+            pan_percentage = (lfos[lfo_index] * 2 - 100) as i8;
         }
+        let left_percentage = (100 - pan_percentage.max(0)).min(100);
+        let right_percentage = (100 + pan_percentage.min(0)).max(0);
 
-        sound_mixing[0] = math::percentage(mono_sound, left_percentage as i16);
-        sound_mixing[1] = math::percentage(mono_sound, right_percentage as i16);
-
-        sound_mixing
+        [
+            math::percentage(mono_sound, left_percentage as i16),
+            math::percentage(mono_sound, right_percentage as i16),
+        ]
     }
 
     /// Play a specific note on the synthesizer

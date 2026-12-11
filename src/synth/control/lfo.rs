@@ -1,0 +1,48 @@
+//! LFO waveform, timing and routing controls.
+
+use super::SynthControl;
+
+impl SynthControl<'_> {
+    pub fn change_lfo(&mut self, id: u8, waveform: u8, timing: u16) {
+        let lfo = &mut self.synth.lfo[id as usize];
+        let mut config = lfo.get_lfo_config();
+        config.soundbank_index = waveform;
+        config.time = timing;
+        lfo.reload_lfo(config);
+    }
+
+    pub fn change_lfo_routing(&mut self, lfo_filter: i8, lfo_freq: i8, lfo_freq_amount: u16) {
+        let mut routing = self.synth.router.config;
+        routing.lfo_to_filter = lfo_filter;
+        routing.lfo_to_freq = lfo_freq;
+        if routing.lfo_to_freq != -1 {
+            routing.lfo_to_freq_amount = lfo_freq_amount;
+        } else {
+            routing.lfo_to_freq_amount = 0;
+        }
+
+        self.synth.router.reload(routing);
+    }
+
+    /// Set LFO destinations (-1 for off, 0..=3 for LFOs) and frequency depth in Hz.
+    /// The depth is retained even while frequency routing is off.
+    pub fn set_lfo_routing(
+        &mut self,
+        lfo_filter: i8,
+        lfo_freq: i8,
+        lfo_freq_amount: u16,
+        lfo_balance: i8,
+    ) {
+        let mut routing = self.synth.router.config;
+        routing.lfo_to_filter = lfo_filter;
+        routing.lfo_to_freq = lfo_freq;
+        routing.lfo_to_freq_amount = lfo_freq_amount;
+        routing.lfo_to_balance = lfo_balance;
+        self.synth.router.reload(routing);
+    }
+
+    /// Cutoff currently driven by the routed LFO, if any.
+    pub fn lfo_filter_cutoff(&self) -> Option<u16> {
+        self.synth.lfo_filter_cutoff
+    }
+}
