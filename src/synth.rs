@@ -135,7 +135,7 @@ impl Synth {
     ) -> Self {
         let patch = patches.get_patches_reference(patch_selected);
         let (internal_filter, external_filter_config) = patch.filter_configs();
-        Self {
+        let mut synth = Self {
             patch_name: patch.name.clone(),
             sample_rate,
             voices: Synth::init_voices(sample_rate, patch, Arc::clone(&waveforms)),
@@ -165,7 +165,11 @@ impl Synth {
             },
             patches,
             waveform_count: waveforms.len(),
+        };
+        if !synth.fm_config.enabled {
+            synth.control().split_envelope_routes();
         }
+        synth
     }
 
     /// Initialize envelope generators with given parameters
@@ -317,6 +321,9 @@ impl Synth {
 
         //mix
         self.mixer.reload(patch.mixer_config);
+        if !self.fm_config.enabled {
+            self.control().split_envelope_routes();
+        }
         self.voice_pitch_valid.fill(true);
         self.retune_active_voices(control::VoiceGroup::All);
     }

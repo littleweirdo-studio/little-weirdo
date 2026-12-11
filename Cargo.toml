@@ -19,7 +19,7 @@ name = "little_weirdo"
 [dependencies]
 array-init = "2.1.0"
 rand = { version = "0.10.2", default-features = false }
-serde = { version = "1.0.229", default-features = false, features = ["alloc"] }
+serde = { version = "1.0.229", default-features = false, features = ["alloc", "derive"] }
 postcard = "1.1.3"
 
 

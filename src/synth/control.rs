@@ -975,7 +975,7 @@ impl<'a> SynthControl<'a> {
         }
     }
 
-    fn split_envelope_routes(&mut self) {
+    pub(super) fn split_envelope_routes(&mut self) {
         let mut routing = self.synth.router.config;
         if routing
             .voices_to_envelop
@@ -1324,6 +1324,9 @@ impl<'a> SynthControl<'a> {
                 voices[index]
             };
             voice.reload(config);
+        }
+        if !enabled {
+            self.split_envelope_routes();
         }
     }
 
