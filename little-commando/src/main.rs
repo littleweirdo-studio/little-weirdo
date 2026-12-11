@@ -32,7 +32,7 @@ use ratatui::{
 };
 use std::env;
 use std::fs::read_dir;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::{
     collections::HashSet,
     fs,
@@ -150,7 +150,6 @@ enum AudioCommand {
     ToggleGlide(bool),
     AdjustGlide(u8),
     ChangeNoise(NoiseKind),
-    SavePatch(String),
     LoadPatch(u8),
     AdjustMainVolume(u8),
     AdjustVoiceVolume(u8),
@@ -292,15 +291,17 @@ fn main() -> anyhow::Result<()> {
     let samples = Arc::new(samples);
 
     let waveform_plots = (0..waveforms.len())
-        .map(|index| {
-            waveforms
-                .get_waveform_reference(index as u8)
-                .iter()
-                .enumerate()
-                .map(|(sample_index, sample)| {
-                    (sample_index as f64, *sample as f64 / i16::MAX as f64)
-                })
-                .collect()
+        .filter_map(|index| {
+            let waveform = waveforms.get_waveform_reference(index as u8)?;
+            Some(
+                waveform
+                    .iter()
+                    .enumerate()
+                    .map(|(sample_index, sample)| {
+                        (sample_index as f64, *sample as f64 / i16::MAX as f64)
+                    })
+                    .collect(),
+            )
         })
         .collect();
 
@@ -332,8 +333,11 @@ fn main() -> anyhow::Result<()> {
 
     let patches: Arc<BoxedPatches> = Arc::new(patches);
 
-    let fm = patches.as_ref().get_patches_reference(0).fm_config;
-    let envelope = patches.as_ref().get_patches_reference(0).envelops[0];
+    let first_patch = patches
+        .get_patches_reference(0)
+        .ok_or_else(|| anyhow::anyhow!("the bundled patch bank is empty"))?;
+    let fm = first_patch.fm_config;
+    let envelope = first_patch.envelops[0];
 
     let live_audio = Arc::new(LiveAudio::new());
 
@@ -395,6 +399,7 @@ fn main() -> anyhow::Result<()> {
     )?;
     let midi_audio_tx = audio_tx.clone();
     let manager_live_audio = Arc::clone(&live_audio);
+    let manager_synth = Arc::clone(&synth);
     let audio_thread = std::thread::spawn(move || {
         let mut stream = stream;
         let mut midi_connection = midi_connection;
@@ -414,7 +419,7 @@ fn main() -> anyhow::Result<()> {
                             build_audio_stream(
                                 device,
                                 &config,
-                                Arc::clone(&synth),
+                                Arc::clone(&manager_synth),
                                 Arc::clone(&manager_live_audio),
                                 Arc::clone(&audio_rx),
                             )
@@ -443,8 +448,10 @@ fn main() -> anyhow::Result<()> {
         drop(midi_connection);
     });
 
-    let patch = patches.get_patches_reference(0);
-    let amount_of_patches = patches.as_ref().size();
+    let patch = patches
+        .get_patches_reference(0)
+        .ok_or_else(|| anyhow::anyhow!("the bundled patch bank is empty"))?;
+    let amount_of_patches = patches.size();
 
     let mut panel = SynthPanel {
         fm_enabled: fm.enabled,
@@ -518,7 +525,10 @@ fn main() -> anyhow::Result<()> {
             patch.lfos[3].time,
         ],
     };
-    let ui_result = run_terminal_ui(&mut panel, &audio_tx, &device_tx, &status_rx);
+    let patch_dir = base_path.join("soundbank").join("synth").join("patches");
+    let ui_result = run_terminal_ui(
+        &mut panel, &audio_tx, &device_tx, &status_rx, &synth, &patch_dir,
+    );
     drop(device_tx);
     audio_thread
         .join()
@@ -532,6 +542,8 @@ fn run_terminal_ui(
     audio_tx: &mpsc::Sender<AudioCommand>,
     device_tx: &mpsc::Sender<DeviceCommand>,
     status_rx: &mpsc::Receiver<String>,
+    synth: &Arc<Mutex<synth::Synth>>,
+    patch_dir: &Path,
 ) -> anyhow::Result<()> {
     enable_raw_mode()?;
     let mut stdout = io::stdout();
@@ -542,7 +554,15 @@ fn run_terminal_ui(
     )?;
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
-    let result = event_loop(&mut terminal, panel, audio_tx, device_tx, status_rx);
+    let result = event_loop(
+        &mut terminal,
+        panel,
+        audio_tx,
+        device_tx,
+        status_rx,
+        synth,
+        patch_dir,
+    );
     disable_raw_mode()?;
     execute!(
         terminal.backend_mut(),
@@ -559,6 +579,8 @@ fn event_loop(
     audio_tx: &mpsc::Sender<AudioCommand>,
     device_tx: &mpsc::Sender<DeviceCommand>,
     status_rx: &mpsc::Receiver<String>,
+    synth: &Arc<Mutex<synth::Synth>>,
+    patch_dir: &Path,
 ) -> anyhow::Result<()> {
     let mut held_notes = HashSet::new();
     loop {
@@ -619,7 +641,16 @@ fn event_loop(
             KeyCode::Left => adjust_selected(panel, audio_tx, device_tx, false)?,
             KeyCode::Right => adjust_selected(panel, audio_tx, device_tx, true)?,
             KeyCode::Char('s') => {
-                audio_tx.send(AudioCommand::SavePatch(panel.patch_name.clone()))?;
+                let patch = {
+                    let mut synth = synth
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    synth.control().get_current_patch()
+                };
+                panel.device_status = match save_patch(patch_dir, &panel.patch_name, &patch) {
+                    Ok(path) => format!("Saved {}", path.display()),
+                    Err(error) => format!("Save failed: {error}"),
+                };
             }
             _ => {}
         }
@@ -815,9 +846,17 @@ fn adjust_patch_selected(
     clockwise: bool,
 ) -> anyhow::Result<()> {
     if panel.selected == 0 {
-        panel.patch_id = step_u8(panel.patch_id, clockwise, 1, 0, panel.patch_count - 1);
+        panel.patch_id = step_u8(
+            panel.patch_id,
+            clockwise,
+            1,
+            0,
+            panel.patch_count.saturating_sub(1),
+        );
 
-        let patch = panel.patches.get_patches_reference(panel.patch_id);
+        let Some(patch) = panel.patches.get_patches_reference(panel.patch_id) else {
+            return Ok(());
+        };
         panel.patch_name = patch.name.clone();
 
         panel.fm_enabled = patch.fm_config.enabled;
@@ -1713,6 +1752,31 @@ fn draw_waveform(panel: &SynthPanel, waveform_index: u8, waveform_name: String) 
     ]))
 }
 
+fn save_patch(patch_dir: &Path, name: &str, patch: &Patch) -> anyhow::Result<PathBuf> {
+    let name = name.trim();
+    anyhow::ensure!(!name.is_empty(), "patch name is empty");
+
+    let filename = format!("{name}.json");
+    let mut components = Path::new(&filename).components();
+    anyhow::ensure!(
+        matches!(components.next(), Some(std::path::Component::Normal(_)))
+            && components.next().is_none(),
+        "patch name must be a single file name"
+    );
+
+    let json = serde_json::to_string_pretty(patch)?;
+    fs::create_dir_all(patch_dir)?;
+
+    let path = patch_dir.join(filename);
+    let temporary_path = patch_dir.join(format!(".{name}.json.tmp"));
+    fs::write(&temporary_path, json)?;
+    if let Err(error) = fs::rename(&temporary_path, &path) {
+        let _ = fs::remove_file(&temporary_path);
+        return Err(error.into());
+    }
+    Ok(path)
+}
+
 fn build_audio_stream(
     device: &Device,
     config: &StreamConfig,
@@ -1882,20 +1946,6 @@ fn process_command(synth: &mut synth::Synth, command: AudioCommand) {
             let mut control = synth.control();
             control.change_all_voices_noise(noise);
         }
-        AudioCommand::SavePatch(name) => {
-            let mut control = synth.control();
-            let patch = serde_json::to_string_pretty(&control.get_current_patch()).unwrap();
-
-            let manifest_dir = env::var("CARGO_MANIFEST_DIR").unwrap();
-            let base_path = PathBuf::from(manifest_dir);
-
-            let filename = base_path
-                .join("soundbank")
-                .join("synth")
-                .join("patches")
-                .join(format!("{}.json", name));
-            fs::write(&filename, &patch).unwrap();
-        }
         AudioCommand::AdjustMainVolume(value) => {
             let mut control = synth.control();
             control.change_main_volume(value);
@@ -1916,5 +1966,33 @@ fn process_command(synth: &mut synth::Synth, command: AudioCommand) {
             let mut control = synth.control();
             control.change_lfo_routing(lfo_filter, lfo_freq, lfo_freq_amount);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Patch, save_patch};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn saving_a_patch_writes_json_and_rejects_path_traversal() {
+        let patch: Patch =
+            serde_json::from_str(include_str!("../soundbank/synth/patches/piano.json")).unwrap();
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let directory = std::env::temp_dir().join(format!(
+            "little-weirdo-save-{}-{unique}",
+            std::process::id()
+        ));
+
+        let path = save_patch(&directory, "saved_patch", &patch).unwrap();
+        let saved: Patch = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(saved.name, patch.name);
+        assert!(!directory.join(".saved_patch.json.tmp").exists());
+        assert!(save_patch(&directory, "../escape", &patch).is_err());
+
+        std::fs::remove_dir_all(directory).unwrap();
     }
 }

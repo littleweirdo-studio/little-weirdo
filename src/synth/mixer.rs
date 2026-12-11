@@ -30,7 +30,7 @@ impl Mixer {
     }
 
     pub fn apply_voice_gain(&self, sample: i16, voice_gain: u8) -> i16 {
-        (sample as i64 * voice_gain as i64 / 100) as i16
+        Self::apply_output_gain(sample, u16::from(voice_gain))
     }
 
     pub fn apply_output_gain(sample: i16, gain: u16) -> i16 {
@@ -40,7 +40,24 @@ impl Mixer {
 
 #[cfg(test)]
 mod tests {
-    use super::Mixer;
+    use super::{Mixer, MixerConfiguration};
+
+    fn mixer() -> Mixer {
+        Mixer::new(MixerConfiguration {
+            gain_voices: [100; super::AMOUNT_OF_VOICES],
+            gain_main: 100,
+            balance: 0,
+        })
+    }
+
+    #[test]
+    fn voice_gain_scales_and_saturates_signed_samples() {
+        let mixer = mixer();
+        assert_eq!(mixer.apply_voice_gain(10_000, 100), 10_000);
+        assert_eq!(mixer.apply_voice_gain(-10_000, 0), 0);
+        assert_eq!(mixer.apply_voice_gain(20_000, 255), i16::MAX);
+        assert_eq!(mixer.apply_voice_gain(-20_000, 255), i16::MIN);
+    }
 
     #[test]
     fn output_gain_scales_and_saturates_signed_samples() {

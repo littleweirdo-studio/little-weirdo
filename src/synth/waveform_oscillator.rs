@@ -110,11 +110,14 @@ impl Clockable for WaveformOscillator {
         // Generate output
         let noise_kind = effective_noise_kind(self.config);
         let output = match noise_kind {
-            NoiseKind::None => {
-                let waveform = self.waveforms.get_waveform_reference(self.waveform_pointer);
-                let index = ((self.phase as u64 * waveform.len() as u64) >> 32) as usize;
-                waveform[index]
-            }
+            NoiseKind::None => self
+                .waveforms
+                .get_waveform_reference(self.waveform_pointer)
+                .and_then(|waveform| {
+                    let index = ((self.phase as u64 * waveform.len() as u64) >> 32) as usize;
+                    waveform.get(index).copied()
+                })
+                .unwrap_or_default(),
             _ => self.noise_generator.sample(),
         };
 
@@ -319,7 +322,7 @@ impl WaveformOscillator {
         if self.current_freq != frequency {
             self.target_freq = frequency;
 
-            if self.config.glide {
+            if self.config.glide && self.config.glide_rate != 0 {
                 let diff = frequency as i32 - self.current_freq as i32;
                 self.freq_step = diff / self.config.glide_rate as i32;
                 // Ensure non-zero step
@@ -498,6 +501,40 @@ mod tests {
 
         assert!(modulated.phase > unmodulated.phase);
         assert_eq!(modulated.current_freq, 2_200);
+    }
+
+    #[test]
+    fn unknown_waveform_is_silent_instead_of_panicking() {
+        let config = WaveformOscillatorConfig {
+            soundbank_index: 1,
+            glide: false,
+            glide_rate: 0,
+            detune: 0,
+            freq_detune: 0,
+            grains: false,
+            grains_seq: [0; 8],
+            noise: NoiseKind::None,
+        };
+        let mut oscillator = WaveformOscillator::new(config, 44_100, test_waveforms());
+        assert_eq!(oscillator.clock(None), 0);
+    }
+
+    #[test]
+    fn zero_glide_rate_changes_frequency_without_dividing_by_zero() {
+        let config = WaveformOscillatorConfig {
+            soundbank_index: 0,
+            glide: true,
+            glide_rate: 0,
+            detune: 0,
+            freq_detune: 0,
+            grains: false,
+            grains_seq: [0; 8],
+            noise: NoiseKind::None,
+        };
+        let mut oscillator = WaveformOscillator::new(config, 44_100, test_waveforms());
+        oscillator.change_freq(3_296);
+        assert_eq!(oscillator.current_freq, 3_296);
+        assert_eq!(oscillator.test_target_frequency(), 3_296);
     }
 
     #[test]

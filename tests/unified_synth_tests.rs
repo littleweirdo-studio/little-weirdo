@@ -213,6 +213,59 @@ fn invalid_sample_patches_are_rejected_without_changing_the_synth() {
 }
 
 #[test]
+fn invalid_oscillator_patches_are_rejected_before_loading() {
+    let mut unknown_waveform = oscillator_patch();
+    unknown_waveform.voices[0].soundbank_index = 8;
+
+    let mut unknown_grain = oscillator_patch();
+    unknown_grain.voices[0].grains = true;
+    unknown_grain.voices[0].grains_seq = [0, 8, 255, 255, 255, 255, 255, 255];
+
+    let mut invalid_routing = oscillator_patch();
+    invalid_routing.routering_config.lfo_to_voice[0] = 4;
+
+    let mut invalid_glide = oscillator_patch();
+    invalid_glide.voices[0].glide = true;
+    invalid_glide.voices[0].glide_rate = 0;
+
+    let mut invalid_overdrive = oscillator_patch();
+    invalid_overdrive.overdrive_config.threshold = i16::MAX as u16 + 1;
+
+    let patches = bank(vec![
+        oscillator_patch(),
+        unknown_waveform.clone(),
+        unknown_grain,
+        invalid_routing,
+        invalid_glide,
+        invalid_overdrive,
+    ]);
+    let mut synth =
+        Synth::with_samples(44_100, 0, Arc::clone(&patches), waveforms(), samples()).unwrap();
+
+    assert_eq!(synth.load_patch(1), Err(PatchError::UnknownWaveform(8)));
+    assert_eq!(synth.load_patch(2), Err(PatchError::UnknownWaveform(8)));
+    assert_eq!(synth.load_patch(3), Err(PatchError::InvalidRouting));
+    assert_eq!(synth.load_patch(4), Err(PatchError::InvalidGlideRate));
+    assert_eq!(
+        synth.load_patch(5),
+        Err(PatchError::InvalidOverdriveThreshold)
+    );
+    assert_eq!(synth.control().source(), SoundSource::Oscillators);
+
+    assert_eq!(
+        Synth::with_samples(
+            44_100,
+            0,
+            bank(vec![unknown_waveform]),
+            waveforms(),
+            samples()
+        )
+        .err(),
+        Some(PatchError::UnknownWaveform(8))
+    );
+}
+
+#[test]
 fn oscillator_only_controls_are_rejected_for_sample_patches() {
     let mut synth = synth(vec![sample_patch(sample_config()), oscillator_patch()]);
     let before = synth.control().get_current_patch();

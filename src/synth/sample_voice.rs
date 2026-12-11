@@ -165,14 +165,16 @@ impl Clockable for SampleVoice {
     /// and returns the current sample value.
     fn clock(&mut self, _sample: Option<i16>) -> i16 {
         let mut output = i32::from(self.render());
-        self.last_output = output as i16;
         if self.tail_left > 0 {
             let fade = i32::from(RETRIGGER_FADE_FRAMES);
             let left = i32::from(self.tail_left);
             output = (output * (fade - left) + i32::from(self.tail_value) * left) / fade;
             self.tail_left -= 1;
         }
-        output.clamp(i16::MIN as i32, i16::MAX as i32) as i16
+        // Remember the sample that was actually heard, so another retrigger
+        // during a fade starts from the blended level instead of jumping.
+        self.last_output = output.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+        self.last_output
     }
 }
 
@@ -327,12 +329,6 @@ impl SampleVoice {
         self.length = self.initial_length();
     }
 
-    /// Closes the voice gate.
-    ///
-    /// Release is shaped by the envelope, so playback keeps running; use
-    /// [`SampleVoice::stop`] to silence the voice immediately.
-    pub fn close_gate(&mut self) {}
-
     /// Stops playback immediately.
     pub fn stop(&mut self) {
         self.open = false;
@@ -394,5 +390,45 @@ mod tests {
         assert_eq!(voice.increment, 2 * SAMPLE_POSITION_SCALE);
         voice.open_gate();
         assert_eq!(voice.clock(None), 3);
+    }
+
+    #[test]
+    fn retrigger_fades_from_the_previous_sample_instead_of_jumping() {
+        let mut samples = BoxedSamples::new();
+        samples.add(BoxedSample::new(
+            core::iter::repeat_n(10_000i16.to_le_bytes(), 128)
+                .flatten()
+                .collect(),
+        ));
+        samples.add(BoxedSample::new(
+            core::iter::repeat_n((-10_000i16).to_le_bytes(), 128)
+                .flatten()
+                .collect(),
+        ));
+        let mut config = SampleVoiceConfig {
+            sample_id: 0,
+            is_drums: false,
+            loop_start: 1,
+            loop_end: 0,
+            one_shot: true,
+            base_key: 69,
+        };
+        let mut voice = SampleVoice::new(config, Arc::new(samples)).unwrap();
+        voice.open_gate();
+        assert_eq!(voice.clock(None), 10_000);
+
+        config.sample_id = 1;
+        voice.reload(config).unwrap();
+        voice.open_gate();
+        let first = voice.clock(None);
+        assert!(
+            (9_000..=10_000).contains(&first),
+            "first retrigger sample was {first}"
+        );
+
+        for _ in 1..RETRIGGER_FADE_FRAMES {
+            voice.clock(None);
+        }
+        assert_eq!(voice.clock(None), -10_000);
     }
 }

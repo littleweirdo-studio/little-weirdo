@@ -177,7 +177,10 @@ impl<'a> SynthControl<'a> {
     /// Replaces a stored patch, returning `false` if it does not exist or
     /// cannot be played with this synth's samples.
     pub fn replace_stored_patch(&mut self, index: u8, patch: Patch) -> bool {
-        if patch.validate(&self.synth.samples).is_err() {
+        if patch
+            .validate(&self.synth.samples, &self.synth.waveforms)
+            .is_err()
+        {
             return false;
         }
         let patches = alloc::sync::Arc::make_mut(&mut self.synth.patches);
@@ -967,7 +970,7 @@ mod mode_tests {
         let mut patches = BoxedPatches::new();
         patches.add(BoxedPatch::new(patch));
         let mut waveforms = BoxedWaveforms::new();
-        for _ in 0..2 {
+        for _ in 0..55 {
             waveforms.add(BoxedWaveform::new(include_bytes!(
                 "../../examples/soundbank/synth/waveforms/src/000_sample.raw"
             )));
@@ -1028,9 +1031,11 @@ mod mode_tests {
         let mut patches = BoxedPatches::new();
         patches.add(BoxedPatch::new(patch));
         let mut waveforms = BoxedWaveforms::new();
-        waveforms.add(BoxedWaveform::new(include_bytes!(
-            "../../examples/soundbank/synth/waveforms/src/000_sample.raw"
-        )));
+        for _ in 0..55 {
+            waveforms.add(BoxedWaveform::new(include_bytes!(
+                "../../examples/soundbank/synth/waveforms/src/000_sample.raw"
+            )));
+        }
         let mut synth = Synth::new(44_100, 0, Arc::new(patches), Arc::new(waveforms));
         assert_eq!(
             synth.control().get_current_patch().synth_config.mode,
@@ -1058,9 +1063,11 @@ mod mode_tests {
         let mut patches = BoxedPatches::new();
         patches.add(BoxedPatch::new(patch));
         let mut waveforms = BoxedWaveforms::new();
-        waveforms.add(BoxedWaveform::new(include_bytes!(
-            "../../examples/soundbank/synth/waveforms/src/000_sample.raw"
-        )));
+        for _ in 0..55 {
+            waveforms.add(BoxedWaveform::new(include_bytes!(
+                "../../examples/soundbank/synth/waveforms/src/000_sample.raw"
+            )));
+        }
         let mut synth = Synth::new(44_100, 0, Arc::new(patches), Arc::new(waveforms));
         synth.control().set_fm_enabled(true);
         for note in 60..64 {
@@ -1095,9 +1102,11 @@ mod mode_tests {
         let mut patches = BoxedPatches::new();
         patches.add(BoxedPatch::new(patch));
         let mut waveforms = BoxedWaveforms::new();
-        waveforms.add(BoxedWaveform::new(include_bytes!(
-            "../../examples/soundbank/synth/waveforms/src/000_sample.raw"
-        )));
+        for _ in 0..55 {
+            waveforms.add(BoxedWaveform::new(include_bytes!(
+                "../../examples/soundbank/synth/waveforms/src/000_sample.raw"
+            )));
+        }
         let patches = Arc::new(patches);
         let waveforms = Arc::new(waveforms);
         let mut original = Synth::new(44_100, 0, Arc::clone(&patches), Arc::clone(&waveforms));
@@ -1136,9 +1145,11 @@ mod mode_tests {
         let mut patches = BoxedPatches::new();
         patches.add(BoxedPatch::new(patch));
         let mut waveforms = BoxedWaveforms::new();
-        waveforms.add(BoxedWaveform::new(include_bytes!(
-            "../../examples/soundbank/synth/waveforms/src/000_sample.raw"
-        )));
+        for _ in 0..55 {
+            waveforms.add(BoxedWaveform::new(include_bytes!(
+                "../../examples/soundbank/synth/waveforms/src/000_sample.raw"
+            )));
+        }
         let mut synth = Synth::new(44_100, 0, Arc::new(patches), Arc::new(waveforms));
         synth.note_on(60, 127);
         synth.note_on(64, 127);
@@ -1238,7 +1249,7 @@ mod mode_tests {
         let mut patches = BoxedPatches::new();
         patches.add(BoxedPatch::new(patch));
         let mut waveforms = BoxedWaveforms::new();
-        for _ in 0..2 {
+        for _ in 0..55 {
             waveforms.add(BoxedWaveform::new(include_bytes!(
                 "../../examples/soundbank/synth/waveforms/src/000_sample.raw"
             )));
@@ -1386,7 +1397,7 @@ mod mode_tests {
         let mut patches = BoxedPatches::new();
         patches.add(BoxedPatch::new(patch));
         let mut waveforms = BoxedWaveforms::new();
-        for _ in 0..2 {
+        for _ in 0..55 {
             waveforms.add(BoxedWaveform::new(include_bytes!(
                 "../../examples/soundbank/synth/waveforms/src/000_sample.raw"
             )));
@@ -1538,7 +1549,7 @@ mod mode_tests {
         let mut patches = BoxedPatches::new();
         patches.add(BoxedPatch::new(patch));
         let mut waveforms = BoxedWaveforms::new();
-        for _ in 0..2 {
+        for _ in 0..55 {
             waveforms.add(BoxedWaveform::new(include_bytes!(
                 "../../examples/soundbank/synth/waveforms/src/000_sample.raw"
             )));
@@ -1672,9 +1683,11 @@ mod mode_tests {
         let mut patches = BoxedPatches::new();
         patches.add(BoxedPatch::new(patch));
         let mut waveforms = BoxedWaveforms::new();
-        waveforms.add(BoxedWaveform::new(include_bytes!(
-            "../../examples/soundbank/synth/waveforms/src/000_sample.raw"
-        )));
+        for _ in 0..55 {
+            waveforms.add(BoxedWaveform::new(include_bytes!(
+                "../../examples/soundbank/synth/waveforms/src/000_sample.raw"
+            )));
+        }
         let mut synth = Synth::new(44_100, 0, Arc::new(patches), Arc::new(waveforms));
         assert_eq!(
             synth.control().get_current_patch().synth_config.mode,

@@ -38,7 +38,9 @@ impl Overdrive {
 
 impl Effect for Overdrive {
     fn clock(&mut self, sample: i16) -> i16 {
-        let threshold = self.config.threshold;
+        // Treat the threshold as a magnitude, so invalid patch data cannot wrap
+        // into a negative i16 during hard clipping.
+        let threshold = self.config.threshold.min(i16::MAX as u16);
         let kind = self.config.kind;
 
         // Ignore the effect when disabled or when the input is still within the threshold.

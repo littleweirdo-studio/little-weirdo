@@ -95,7 +95,9 @@ fn main() {
     // Test notes from MIDI note 24 to 69 (about 5 octaves)
     for patch_index in 0..amount_of_patches {
         synth.load_patch(patch_index).unwrap();
-        let active_patch = &patches_heap.get_patches_reference(patch_index);
+        let active_patch = patches_heap
+            .get_patches_reference(patch_index)
+            .expect("patch index comes from the bank size");
         println!("{:}", active_patch.name);
         // Create WAV writer to output audio data
         let mut writer =

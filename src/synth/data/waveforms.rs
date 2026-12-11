@@ -1,10 +1,12 @@
 extern crate alloc;
 use alloc::vec::Vec;
 
-// Trait defining the interface for accessing waveforms by index
+/// Number of samples in one waveform table.
+pub const WAVEFORM_SAMPLES: usize = 600;
+
 pub trait Waveforms {
-    // Returns a reference to the waveform data at the specified index
-    fn get_waveform_reference(&self, index: u8) -> &[i16];
+    /// Returns the waveform at `index`, or `None` when it is not in the bank.
+    fn get_waveform_reference(&self, index: u8) -> Option<&[i16]>;
 }
 
 // Struct that holds multiple boxed Waveforms
@@ -48,28 +50,44 @@ pub struct BoxedWaveform {
 }
 
 impl BoxedWaveform {
-    // Creates a new waveform from raw byte data
-    // Each sample is assumed to be 2 bytes (16-bit) in big-endian format
+    /// Creates a waveform from little-endian raw 16-bit samples.
+    ///
+    /// Missing samples are padded with silence and extra samples are ignored,
+    /// so malformed soundbank files cannot cause out-of-bounds reads.
     pub fn new(data: &[u8]) -> Self {
-        let mut init = Self {
-            data: Vec::with_capacity(600),
-        };
-        for sample_index in 0..600 {
-            // Extract two bytes and combine them into a 16-bit signed integer
-            // The high byte is shifted left by 8 bits and combined with the low byte
-            let b1 = (data[sample_index * 2 + 1] as i16) << 8;
-            let b2 = data[sample_index * 2] as i16;
-            let sample = b1 | b2;
-            init.data.push(sample);
+        let mut samples = Vec::with_capacity(WAVEFORM_SAMPLES);
+        let (chunks, _) = data.as_chunks::<2>();
+        for chunk in chunks.iter().take(WAVEFORM_SAMPLES) {
+            samples.push(i16::from_le_bytes(*chunk));
         }
-        init
+        samples.resize(WAVEFORM_SAMPLES, 0);
+        Self { data: samples }
     }
 }
 
 // Implementation of the Waveforms trait for BoxedWaveforms
 // Allows retrieving a specific waveform by its index
 impl Waveforms for BoxedWaveforms {
-    fn get_waveform_reference(&self, index: u8) -> &[i16] {
-        self.data[index as usize].data.as_slice()
+    fn get_waveform_reference(&self, index: u8) -> Option<&[i16]> {
+        self.data
+            .get(index as usize)
+            .map(|waveform| waveform.data.as_slice())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BoxedWaveform, BoxedWaveforms, Waveforms, WAVEFORM_SAMPLES};
+
+    #[test]
+    fn waveforms_are_fixed_size_and_bounds_checked() {
+        let mut waveforms = BoxedWaveforms::new();
+        waveforms.add(BoxedWaveform::new(&[1, 0, 0, 0x80]));
+
+        let waveform = waveforms.get_waveform_reference(0).unwrap();
+        assert_eq!(waveform.len(), WAVEFORM_SAMPLES);
+        assert_eq!(&waveform[..2], &[1, i16::MIN]);
+        assert!(waveform[2..].iter().all(|sample| *sample == 0));
+        assert!(waveforms.get_waveform_reference(1).is_none());
     }
 }

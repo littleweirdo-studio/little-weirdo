@@ -7,9 +7,11 @@ use crate::effects::{delay::DelayConfiguration, flanger::FlangerConfiguration};
 use super::effects::bitcrunch::BitcrunchConfiguration;
 use super::sample_voice::{BoxedSamples, SampleConfigError, SampleVoiceConfig};
 use super::{
+    data::waveforms::BoxedWaveforms,
     effects::{filter::FilterConfig, overdrive::OverdriveConfiguration},
     envelope::EnvelopConfiguration,
     mixer::MixerConfiguration,
+    noise::NoiseKind,
     router::RoutingConfiguration,
     waveform_oscillator::{WaveformLFOConfig, WaveformOscillatorConfig},
     AMOUNT_OF_VOICES,
@@ -105,6 +107,14 @@ pub enum PatchError {
     FmWithSamples,
     /// The sample source cannot be played with the available samples.
     Sample(SampleConfigError),
+    /// A waveform index in the patch is not in the waveform bank.
+    UnknownWaveform(u8),
+    /// A routing value points outside the available voices or LFOs.
+    InvalidRouting,
+    /// Glide is enabled with a rate of zero, which cannot be stepped.
+    InvalidGlideRate,
+    /// The overdrive threshold must fit in a signed 16-bit sample.
+    InvalidOverdriveThreshold,
 }
 
 impl From<SampleConfigError> for PatchError {
@@ -202,15 +212,101 @@ fn default_digital_gain() -> u16 {
 }
 
 impl Patch {
-    /// Checks that the patch can be played with the given sample collection.
-    pub fn validate(&self, samples: &BoxedSamples) -> Result<(), PatchError> {
-        if let SoundSource::Samples(config) = self.source {
-            if self.fm_config.enabled {
-                return Err(PatchError::FmWithSamples);
+    /// Checks that the patch can be played with the given samples and waveforms.
+    pub fn validate(
+        &self,
+        samples: &BoxedSamples,
+        waveforms: &BoxedWaveforms,
+    ) -> Result<(), PatchError> {
+        self.validate_routing()?;
+        if self.overdrive_config.threshold > i16::MAX as u16 {
+            return Err(PatchError::InvalidOverdriveThreshold);
+        }
+        match self.source {
+            SoundSource::Samples(config) => {
+                if self.fm_config.enabled {
+                    return Err(PatchError::FmWithSamples);
+                }
+                config.validate(samples)?;
             }
-            config.validate(samples)?;
+            SoundSource::Oscillators => {
+                self.validate_oscillators(waveforms)?;
+                for lfo in &self.lfos {
+                    Self::validate_waveform_index(lfo.soundbank_index, waveforms.len())?;
+                }
+            }
         }
         Ok(())
+    }
+
+    fn validate_routing(&self) -> Result<(), PatchError> {
+        let routing = &self.routering_config;
+        let lfo_count = (AMOUNT_OF_VOICES / 2) as i8;
+        let valid_lfo = |index: i8| index == -1 || (0..lfo_count).contains(&index);
+
+        if routing
+            .voices_to_envelop
+            .iter()
+            .any(|route| usize::from(*route) >= AMOUNT_OF_VOICES)
+        {
+            return Err(PatchError::InvalidRouting);
+        }
+        if routing.lfo_to_voice.iter().any(|index| !valid_lfo(*index))
+            || !valid_lfo(routing.lfo_to_filter)
+            || !valid_lfo(routing.lfo_to_freq)
+            || !valid_lfo(routing.lfo_to_balance)
+        {
+            return Err(PatchError::InvalidRouting);
+        }
+        Ok(())
+    }
+
+    fn validate_oscillators(&self, waveforms: &BoxedWaveforms) -> Result<(), PatchError> {
+        let waveform_count = waveforms.len();
+        for voice in &self.voices {
+            if voice.glide && voice.glide_rate == 0 {
+                return Err(PatchError::InvalidGlideRate);
+            }
+            if voice.noise != NoiseKind::None {
+                continue;
+            }
+            // 255 is the legacy white-noise sentinel, not a waveform index.
+            if voice.soundbank_index != 255 {
+                Self::validate_waveform_index(voice.soundbank_index, waveform_count)?;
+            }
+            if voice.grains {
+                // 255 marks a silent/white-noise grain and is valid in the sequence.
+                if let Some(first) = voice
+                    .grains_seq
+                    .first()
+                    .copied()
+                    .filter(|index| *index != 255)
+                {
+                    Self::validate_waveform_index(first, waveform_count)?;
+                }
+                if let Some(index) = voice
+                    .grains_seq
+                    .iter()
+                    .copied()
+                    .find(|index| *index != 255 && usize::from(*index) >= waveform_count)
+                {
+                    return Err(PatchError::UnknownWaveform(index));
+                }
+            }
+        }
+        if self.fm_config.enabled {
+            Self::validate_waveform_index(self.fm_config.carrier_waveform, waveform_count)?;
+            Self::validate_waveform_index(self.fm_config.modulator_waveform, waveform_count)?;
+        }
+        Ok(())
+    }
+
+    fn validate_waveform_index(index: u8, waveform_count: usize) -> Result<(), PatchError> {
+        if usize::from(index) < waveform_count {
+            Ok(())
+        } else {
+            Err(PatchError::UnknownWaveform(index))
+        }
     }
 
     /// Return independent internal and external settings, preserving legacy routing.

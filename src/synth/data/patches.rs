@@ -4,7 +4,8 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 pub trait Patches {
-    fn get_patches_reference(&self, index: u8) -> &Patch;
+    /// Returns the patch at `index`, or `None` when it is not in the bank.
+    fn get_patches_reference(&self, index: u8) -> Option<&Patch>;
     fn size(&self) -> u8;
 }
 
@@ -55,12 +56,13 @@ impl BoxedPatch {
 // Implementation of the patchs trait for Boxedpatchs
 // Allows retrieving a specific patch by its index
 impl Patches for BoxedPatches {
-    fn get_patches_reference(&self, index: u8) -> &Patch {
-        &self.data[index as usize].data
+    fn get_patches_reference(&self, index: u8) -> Option<&Patch> {
+        self.data
+            .get(index as usize)
+            .map(|patch| patch.data.as_ref())
     }
 
     fn size(&self) -> u8 {
-        let size = self.data.len();
-        size as u8
+        self.data.len() as u8
     }
 }

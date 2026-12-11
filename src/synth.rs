@@ -91,7 +91,14 @@ pub struct Synth {
     /// Reference to all the patches on the heap
     patches: Arc<BoxedPatches>,
     waveform_count: usize,
+    waveforms: Arc<BoxedWaveforms>,
     patch_name: alloc::string::String,
+}
+
+fn lfo_route(value: i8) -> Option<usize> {
+    usize::try_from(value)
+        .ok()
+        .filter(|index| *index < AMOUNT_OF_VOICES / 2)
 }
 
 ///
@@ -168,7 +175,7 @@ impl Synth {
             .ok_or(PatchError::UnknownPatch(patch_selected))?
             .data
             .as_ref();
-        patch.validate(&samples)?;
+        patch.validate(&samples, &waveforms)?;
         let sample_voices = Self::init_sample_voices(patch.source, &samples)?;
         let (internal_filter, external_filter_config) = patch.filter_configs();
         let mut synth = Self {
@@ -204,6 +211,7 @@ impl Synth {
             },
             patches,
             waveform_count: waveforms.len(),
+            waveforms,
         };
         if !synth.fm_config.enabled {
             synth.control().split_envelope_routes();
@@ -339,7 +347,7 @@ impl Synth {
             .ok_or(PatchError::UnknownPatch(patch_selected))?
             .data
             .as_ref();
-        patch.validate(&self.samples)?;
+        patch.validate(&self.samples, &self.waveforms)?;
         let sample_voices = Self::init_sample_voices(patch.source, &self.samples)?;
         if self.sample_voices.is_some() || sample_voices.is_some() {
             self.all_note_off();
@@ -460,12 +468,8 @@ impl Synth {
             if self.fm_config.enabled && i % 2 == 1 {
                 continue;
             }
-            let lfo_to_manipulate_voice = self.router.config.lfo_to_voice[i];
-            if lfo_to_manipulate_voice != -1 {
-                *voice_output = math::percentage(
-                    *voice_output,
-                    generate_lfos[lfo_to_manipulate_voice as usize],
-                );
+            if let Some(lfo_index) = lfo_route(self.router.config.lfo_to_voice[i]) {
+                *voice_output = math::percentage(*voice_output, generate_lfos[lfo_index]);
             }
         }
 
@@ -496,25 +500,23 @@ impl Synth {
         mono_sound = voice_mix.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
 
         // Apply filter effect
-        if self.sample_voices.is_none()
-            && self.router.config.lfo_to_freq != -1
-            && self.router.config.lfo_to_freq < 4
-        {
-            self.voices[0].manipulate_freq(
-                generate_lfos[self.router.config.lfo_to_freq as usize] as u8,
-                self.router.config.lfo_to_freq_amount,
-            );
+        if self.sample_voices.is_none() {
+            if let Some(lfo_index) = lfo_route(self.router.config.lfo_to_freq) {
+                self.voices[0].manipulate_freq(
+                    generate_lfos[lfo_index] as u8,
+                    self.router.config.lfo_to_freq_amount,
+                );
+            }
         }
         self.lfo_filter_cutoff = None;
-        if (self.internal_filter_config.enabled || self.external_filter_config.enabled)
-            && self.router.config.lfo_to_filter != -1
-            && self.router.config.lfo_to_filter < 4
-        {
-            let lfo_filter = 1_000
-                + math::percentage(
-                    10_000,
-                    generate_lfos[self.router.config.lfo_to_filter as usize],
-                );
+        let filter_lfo =
+            if self.internal_filter_config.enabled || self.external_filter_config.enabled {
+                lfo_route(self.router.config.lfo_to_filter)
+            } else {
+                None
+            };
+        if let Some(lfo_index) = filter_lfo {
+            let lfo_filter = 1_000 + math::percentage(10_000, generate_lfos[lfo_index]);
             self.lfo_filter_cutoff = Some(lfo_filter as u16);
             if self.internal_filter_config.enabled
                 && self.filter.config.cutoff_frequency != lfo_filter as u16
@@ -545,9 +547,8 @@ impl Synth {
         let mut left_percentage = (100 - pan_percentage.max(0)).min(100);
         let mut right_percentage = (100 + pan_percentage.min(0)).max(0);
 
-        if self.router.config.lfo_to_balance != -1 && self.router.config.lfo_to_balance < 4 {
-            pan_percentage =
-                (generate_lfos[self.router.config.lfo_to_balance as usize] * 2 - 100) as i8;
+        if let Some(lfo_index) = lfo_route(self.router.config.lfo_to_balance) {
+            pan_percentage = (generate_lfos[lfo_index] * 2 - 100) as i8;
             left_percentage = (100 - pan_percentage.max(0)).min(100);
             right_percentage = (100 + pan_percentage.min(0)).max(0);
         }
@@ -570,37 +571,37 @@ impl Synth {
         };
 
         let voices_per_note = self.voices_per_note();
-        let id = self.add_note(note);
-        if id != 255 {
-            // Calculate normalized velocity once (0-100%)
-            let norm_velocity = (velocity as u32 * 1_000 / 1_270) as u8;
+        let Some(id) = self.add_note(note) else {
+            return;
+        };
+        // Calculate normalized velocity once (0-100%)
+        let norm_velocity = (velocity as u32 * 1_000 / 1_270) as u8;
 
-            if self.fm_config.enabled {
-                for i in (0..voices_per_note).step_by(2) {
-                    let carrier_index = id * voices_per_note + i;
-                    let modulator_index = carrier_index + 1;
+        if self.fm_config.enabled {
+            for i in (0..voices_per_note).step_by(2) {
+                let carrier_index = id * voices_per_note + i;
+                let modulator_index = carrier_index + 1;
 
-                    self.voice_velocities[carrier_index] = norm_velocity;
-                    self.voice_velocities[modulator_index] = 0; // Modulators don't carry amplitude
+                self.voice_velocities[carrier_index] = norm_velocity;
+                self.voice_velocities[modulator_index] = 0; // Modulators don't carry amplitude
 
-                    self.tune_voice(carrier_index, note, false);
+                self.tune_voice(carrier_index, note, false);
 
-                    self.envelops[carrier_index].open_gate();
+                self.envelops[carrier_index].open_gate();
+            }
+        } else {
+            for i in 0..voices_per_note {
+                let voice_index = id * voices_per_note + i;
+                let env_index = self.router.config.voices_to_envelop[voice_index] as usize;
+
+                self.voice_velocities[voice_index] = norm_velocity;
+
+                if self.sample_voices.is_some() {
+                    self.start_sample_voice(voice_index, note);
+                } else {
+                    self.tune_voice(voice_index, note, false);
                 }
-            } else {
-                for i in 0..voices_per_note {
-                    let voice_index = id * voices_per_note + i;
-                    let env_index = self.router.config.voices_to_envelop[voice_index] as usize;
-
-                    self.voice_velocities[voice_index] = norm_velocity;
-
-                    if self.sample_voices.is_some() {
-                        self.start_sample_voice(voice_index, note);
-                    } else {
-                        self.tune_voice(voice_index, note, false);
-                    }
-                    self.envelops[env_index].open_gate();
-                }
+                self.envelops[env_index].open_gate();
             }
         }
     }
@@ -676,49 +677,47 @@ impl Synth {
 
     pub fn note_off(&mut self, note: u8) {
         let voices_per_note = self.voices_per_note();
-        let id = self.remove_note(note);
-        if id != 255 {
-            if self.fm_config.enabled {
-                for i in (0..voices_per_note).step_by(2) {
-                    let carrier_index = id * voices_per_note + i;
-                    self.envelops[carrier_index].close_gate();
-                }
-            } else {
-                for i in 0..voices_per_note {
-                    let voice_index = id * voices_per_note + i;
-                    let env_index = self.router.config.voices_to_envelop[voice_index] as usize;
-                    self.envelops[env_index].close_gate();
-                }
+        let Some(id) = self.remove_note(note) else {
+            return;
+        };
+        if self.fm_config.enabled {
+            for i in (0..voices_per_note).step_by(2) {
+                let carrier_index = id * voices_per_note + i;
+                self.envelops[carrier_index].close_gate();
+            }
+        } else {
+            for i in 0..voices_per_note {
+                let voice_index = id * voices_per_note + i;
+                let env_index = self.router.config.voices_to_envelop[voice_index] as usize;
+                self.envelops[env_index].close_gate();
             }
         }
     }
 
-    /// Add a note to the active notes list
-    /// Returns the index of the note in the active notes array, or 255 if no space
-    fn add_note(&mut self, note: u8) -> usize {
+    /// Add a note to the active notes list.
+    ///
+    /// Returns its slot, or `None` when all slots are in use.
+    fn add_note(&mut self, note: u8) -> Option<usize> {
         let amount_of_notes = self.max_active_notes();
-        match self.active_note.iter().position(|n| n == &note) {
-            Some(position) => position,
-            None => match self.active_note.iter().position(|n| n == &0) {
-                Some(position) if position < amount_of_notes => {
-                    self.active_note[position] = note;
-                    position
-                }
-                _ => 255,
-            },
+        if let Some(position) = self.active_note.iter().position(|n| n == &note) {
+            return Some(position);
+        }
+        match self.active_note.iter().position(|n| n == &0) {
+            Some(position) if position < amount_of_notes => {
+                self.active_note[position] = note;
+                Some(position)
+            }
+            _ => None,
         }
     }
 
-    /// Remove a note from the active notes list
-    /// Returns the index of the note that was removed, or 255 if not found
-    fn remove_note(&mut self, note: u8) -> usize {
-        match self.active_note.iter().position(|n| n == &note) {
-            Some(position) => {
-                self.active_note[position] = 0;
-                position
-            }
-            None => 255,
-        }
+    /// Remove a note from the active notes list.
+    ///
+    /// Returns the slot it occupied, or `None` when it was not playing.
+    fn remove_note(&mut self, note: u8) -> Option<usize> {
+        let position = self.active_note.iter().position(|n| n == &note)?;
+        self.active_note[position] = 0;
+        Some(position)
     }
 
     ///
@@ -1099,9 +1098,11 @@ mod tests {
         let mut patches = BoxedPatches::new();
         patches.add(BoxedPatch::new(patch));
         let mut waveforms = BoxedWaveforms::new();
-        waveforms.add(BoxedWaveform::new(include_bytes!(
-            "../examples/soundbank/synth/waveforms/src/000_sample.raw"
-        )));
+        for _ in 0..55 {
+            waveforms.add(BoxedWaveform::new(include_bytes!(
+                "../examples/soundbank/synth/waveforms/src/000_sample.raw"
+            )));
+        }
         let mut synth = Synth::new(44_100, 0, Arc::new(patches), Arc::new(waveforms));
 
         synth.note_on(60, 127);
