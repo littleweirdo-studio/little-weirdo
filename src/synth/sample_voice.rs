@@ -54,7 +54,10 @@ impl SampleVoiceConfig {
         if sample.data.len() < 2 || sample.data.len() % 2 != 0 {
             return Err(SampleConfigError::InvalidSampleLength(self.sample_id));
         }
-        if MIDI2FREQ.get(self.base_key as usize).is_none_or(|f| *f == 0) {
+        if MIDI2FREQ
+            .get(self.base_key as usize)
+            .is_none_or(|f| *f == 0)
+        {
             return Err(SampleConfigError::InvalidBaseKey(self.base_key));
         }
         if self.one_shot {
@@ -131,7 +134,6 @@ impl BoxedSample {
 }
 
 /// A voice that plays back an audio sample at variable speeds.
-#[allow(dead_code)]
 pub struct SampleVoice {
     /// Reference to the underlying audio sample data.
     sampler: Arc<BoxedSamples>,
@@ -297,7 +299,7 @@ impl SampleVoice {
                 return false;
             };
             let length = self.sampler.data[id as usize].data.len();
-            if length < 2 || length % 2 != 0 {
+            if length < 2 || !length.is_multiple_of(2) {
                 return false;
             }
             self.sample_id = id;

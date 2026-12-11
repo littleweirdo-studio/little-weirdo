@@ -43,7 +43,7 @@ cargo add little_weirdo
 ```
 ## Test the sounds
 
-Just run the [command line example](examples/little_weirdo_synth_streaming_audio_with_midi.rs)!
+Just run the [Little Commando](little-commando/) terminal application with `cargo run -p little-commando`!
 
 ![](terminal_example.png)
 
@@ -102,7 +102,7 @@ fn main() {
 
 ## Examples
 
-- **[Little Weirdo Streaming Audio With MIDI](examples/little_weirdo_synth_streaming_audio_with_midi.rs)**: Run Little Weirdo as a MIDI device while outputting to a local Audio Output.
+- **[Little Commando](little-commando/)**: Terminal synthesizer and MIDI monitor (`cargo run -p little-commando`).
 - **[Little Weirdo Patch Tester](examples/little_weirdo_patch_tester.rs)**: Play with patches for Little Weirdo.
 - **[Little Weirdo Generate Soundbank](examples/little_weirdo_generate_soundbanks.rs)**: Generate your own Soundbank using Wavetable samples from AKWF.
 
@@ -154,7 +154,7 @@ Little Commando can edit both settings, but its audio has no external codec.
 
 ## Documentation
 
-- [API Documentation](https://docs.rs/little_weirdo/0.1.3/little_weirdo/)
+- [API Documentation](https://docs.rs/little_weirdo/latest/little_weirdo/)
 
 ## Contributing
 

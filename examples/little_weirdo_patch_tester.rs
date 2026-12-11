@@ -70,8 +70,6 @@ fn main() {
 
             let patch: Patch = serde_json::from_reader(reader).unwrap();
             let patch_box = BoxedPatch::new(patch);
-            // let bytes: &[u8] = &contents;
-            //   samples_on_heap.add(BoxedPatch::new(contents));
             patches.add(patch_box);
         }
     }
@@ -96,8 +94,8 @@ fn main() {
 
     // Test notes from MIDI note 24 to 69 (about 5 octaves)
     for patch_index in 0..amount_of_patches {
-        synth.load_patch(patch_index as u8).unwrap();
-        let active_patch = &patches_heap.get_patches_reference(patch_index as u8);
+        synth.load_patch(patch_index).unwrap();
+        let active_patch = &patches_heap.get_patches_reference(patch_index);
         println!("{:}", active_patch.name);
         // Create WAV writer to output audio data
         let mut writer =
@@ -126,12 +124,12 @@ fn main() {
 
                 // Check for clipping in left channel
                 if output[0].abs() > CLIPPING as i16 {
-                    clipped[0] = clipped[0] + 1;
+                    clipped[0] += 1;
                 }
 
                 // Check for clipping in right channel (though we're using mono)
                 if output[1].abs() > CLIPPING as i16 {
-                    clipped[0] = clipped[0] + 1;
+                    clipped[0] += 1;
                 }
             }
 
@@ -171,12 +169,12 @@ fn main() {
 
             // Print newline every 8 notes for readability
             if note % 8 == 0 {
-                println!("");
+                println!();
             }
         }
 
         // Print final newline
-        println!("");
+        println!();
     }
 }
 

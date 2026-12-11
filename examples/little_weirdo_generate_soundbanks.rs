@@ -30,8 +30,6 @@ fn main() {
         let soundbank_source_path = Path::new(SOUNDBANK_OUTPUT[i]);
 
         // Initialize a counter for tracking processed files
-        let mut counter = 0;
-
         // Read directory entries and collect them into a vector
         let mut paths: Vec<_> = read_dir(soundbank_original_source_path)
             .unwrap()
@@ -52,16 +50,16 @@ fn main() {
         let _since_unix_epoch = now.duration_since(UNIX_EPOCH).unwrap();
 
         // Write initial markdown header to README
-        let _ = soundbank_reference_file.write(format!("# Soundbank \n\n").as_bytes());
+        let _ = soundbank_reference_file.write("# Soundbank \n\n".to_string().as_bytes());
 
         // Write table header for the soundbank documentation
         let _ = soundbank_reference_file
             .write("| Index | Original | Output | Samples | Size | \n|-|-|-|-|-|\n".as_bytes());
 
         // Process each file in the directory
-        for entry in paths {
+        for (counter, entry) in paths.into_iter().enumerate() {
             // Format the original source name for the README table
-            let orginal_src_name = format!(
+            let original_src_name = format!(
                 "| {:03} | {:?} | \"{:03}_sample.raw\" | 600 | 1200 |\n",
                 counter,
                 entry.file_name(),
@@ -69,7 +67,7 @@ fn main() {
             );
 
             // Write the formatted line to the README file
-            let _ = soundbank_reference_file.write(orginal_src_name.as_bytes());
+            let _ = soundbank_reference_file.write(original_src_name.as_bytes());
 
             // Create the output filename for the raw audio data
             let soundbank_source_file_name = format!("{:03}_sample.raw", counter);
@@ -90,16 +88,13 @@ fn main() {
             println!("Amount of sample = {:?}", open.duration());
 
             // Iterate through all samples in the WAV file
-            for sample in open.samples::<i16>().into_iter() {
+            for sample in open.samples::<i16>() {
                 // Extract the sample value
                 let output = sample.unwrap();
 
                 // Convert the sample to little-endian byte representation and write to output file
                 let _ = soundbank_source_file.write(&output.to_ne_bytes());
             }
-
-            // Increment the counter for next iteration
-            counter = counter + 1;
         }
     }
 }

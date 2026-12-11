@@ -153,7 +153,10 @@ fn shelf_kinds_and_gain_roundtrip_in_json_and_postcard() {
                     core::mem::discriminant(&decoded.filter_config.kind_of_filter),
                     core::mem::discriminant(&kind)
                 );
-                assert_eq!(decoded.filter_config.resonance, patch.filter_config.resonance);
+                assert_eq!(
+                    decoded.filter_config.resonance,
+                    patch.filter_config.resonance
+                );
             }
         }
     }
@@ -271,7 +274,8 @@ fn legacy_external_bypasses_internal_but_independent_filters_run_together() {
 fn independent_filter_settings_roundtrip_and_legacy_migration() {
     let mut patch: Patch = serde_json::from_slice(include_bytes!(
         "../examples/soundbank/synth/patches/original/bass.json"
-    )).unwrap();
+    ))
+    .unwrap();
     for selected_external in [false, true] {
         for enabled in [false, true] {
             patch.external_filter = selected_external;
@@ -285,7 +289,9 @@ fn independent_filter_settings_roundtrip_and_legacy_migration() {
             assert_eq!(internal.enabled, enabled && !selected_external);
             assert_eq!(external.enabled, enabled && selected_external);
             let mut json = serde_json::to_value(&patch).unwrap();
-            json.as_object_mut().unwrap().remove("external_filter_config");
+            json.as_object_mut()
+                .unwrap()
+                .remove("external_filter_config");
             let json: Patch = serde_json::from_value(json).unwrap();
             let (json_internal, json_external) = json.filter_configs();
             assert_eq!(json_internal.enabled, internal.enabled);

@@ -130,24 +130,14 @@
 //! }
 //! ```
 
-///
 /// The Little Weirdo additive/subtractive and granular (sort-of) synthesizer.
-///
 pub mod synth;
 
-///
-/// The Little Weirdo STEP-SEQUENCER
-///
+/// The Little Weirdo step sequencer.
 pub mod sequencer;
 
-///
-/// The Little Weirdo EFFECTS (delay/echo, filters, overdrive/distortion, bit-crunch)
-///
+/// The Little Weirdo effects (delay/echo, filters, overdrive/distortion, bit-crunch).
 pub mod effects;
 
-///
-/// Math helper functions optimized for embedded devices (no floating point operations)
-///
+/// Math helpers optimized for embedded devices (no floating point operations).
 pub mod math;
-
-// TODO: Update the waveform data to use 1024 samples per waveform for better audio quality and more accurate representation of the waveforms. This will allow for smoother sound generation and improved performance in the synthesizer.

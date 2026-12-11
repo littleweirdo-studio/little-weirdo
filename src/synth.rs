@@ -10,8 +10,8 @@ pub mod waveform_oscillator;
 use data::waveforms::BoxedWaveforms;
 use effects::Effect;
 use patch::{FmConfiguration, PatchError, SoundSource, SynthMode};
-use sample_voice::{BoxedSamples, SampleVoice};
 use router::Router;
+use sample_voice::{BoxedSamples, SampleVoice};
 extern crate alloc;
 use alloc::sync::Arc;
 
@@ -68,7 +68,6 @@ pub struct Synth {
     /// Array of Low-Frequency Oscillators for modulation
     lfo: [waveform_oscillator::WaveformOscillator; AMOUNT_OF_VOICES / 2],
 
-    //  sampler: Sampler,
     /// Audio routing system
     router: Router,
     /// Filter effect for sound shaping
@@ -402,8 +401,8 @@ impl Synth {
     pub fn all_note_off(&mut self) {
         self.active_note = [0; AMOUNT_OF_VOICES];
         self.voice_velocities = [0; AMOUNT_OF_VOICES];
-        for i in 0..AMOUNT_OF_VOICES {
-            self.envelops[i].reset();
+        for envelope in &mut self.envelops {
+            envelope.reset();
         }
         if let Some(voices) = self.sample_voices.as_mut() {
             voices.iter_mut().for_each(SampleVoice::stop);
@@ -488,12 +487,10 @@ impl Synth {
             if !self.voice_pitch_valid[i] {
                 *voice_output = 0;
             }
-            *voice_output = self
-                .mixer
-                .apply_voice_gain(
-                    *voice_output,
-                    self.mixer.config.gain_voices[if self.fm_config.enabled { 0 } else { i }],
-                );
+            *voice_output = self.mixer.apply_voice_gain(
+                *voice_output,
+                self.mixer.config.gain_voices[if self.fm_config.enabled { 0 } else { i }],
+            );
             voice_mix += *voice_output as i32;
         }
         mono_sound = voice_mix.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
@@ -526,7 +523,9 @@ impl Synth {
                 config.cutoff_frequency = lfo_filter as u16;
                 self.filter.reload(config);
             }
-        } else if self.filter.config.cutoff_frequency != self.internal_filter_config.cutoff_frequency {
+        } else if self.filter.config.cutoff_frequency
+            != self.internal_filter_config.cutoff_frequency
+        {
             self.filter.reload(self.internal_filter_config);
         }
 
@@ -573,7 +572,6 @@ impl Synth {
         let voices_per_note = self.voices_per_note();
         let id = self.add_note(note);
         if id != 255 {
-
             // Calculate normalized velocity once (0-100%)
             let norm_velocity = (velocity as u32 * 1_000 / 1_270) as u8;
 
@@ -648,7 +646,7 @@ impl Synth {
         if self.fm_config.enabled {
             let modulator_frequency = (u32::from(frequency)
                 * u32::from(self.fm_config.modulator_ratio.max(1)))
-                .min(u32::from(u16::MAX)) as u16;
+            .min(u32::from(u16::MAX)) as u16;
             if immediate {
                 self.voices[voice_index + 1].set_frequency_immediate(modulator_frequency);
             } else {
@@ -735,10 +733,7 @@ impl Synth {
     /// Check if the note is within the valid range (C0 to C8)
     /// Returns true if the note is outside the valid range
     fn range_safeguard(&mut self, note: u8) -> bool {
-        if !(24..=108).contains(&note) {
-            return true;
-        }
-        false
+        !(24..=108).contains(&note)
     }
 }
 
@@ -756,7 +751,8 @@ mod tests {
     fn tuning_synth(fm: bool) -> Synth {
         let mut patch: Patch = serde_json::from_slice(include_bytes!(
             "../examples/soundbank/synth/patches/original/bass.json"
-        )).unwrap();
+        ))
+        .unwrap();
         patch.synth_config.mode = SynthMode::QuadPoly;
         patch.fm_config.enabled = fm;
         patch.fm_config.modulator_ratio = 2;
@@ -825,8 +821,8 @@ mod tests {
             let original = reference.clock_and_output();
             let amplified = boosted.clock_and_output();
             for channel in 0..2 {
-                let expected = (original[channel] as i32 * 3)
-                    .clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+                let expected =
+                    (original[channel] as i32 * 3).clamp(i16::MIN as i32, i16::MAX as i32) as i16;
                 assert_eq!(amplified[channel], expected);
                 audible |= original[channel] != 0;
                 louder |= amplified[channel].unsigned_abs() > original[channel].unsigned_abs();
@@ -879,7 +875,9 @@ mod tests {
         let mut synth = tuning_synth(false);
         synth.note_on(24, 127);
         assert!(synth.voice_pitch_valid[0]);
-        synth.control().set_voices_freq_detune(VoiceGroup::First, -128);
+        synth
+            .control()
+            .set_voices_freq_detune(VoiceGroup::First, -128);
         assert!(!synth.voice_pitch_valid[0]);
         assert!(synth.voice_pitch_valid[1]);
         assert!((0..100).all(|_| synth.clock_and_output() == [0, 0]));
@@ -887,7 +885,9 @@ mod tests {
         assert!(synth.voice_pitch_valid[0]);
         assert_eq!(synth.voices[0].test_target_frequency(), 169);
         assert!((0..1000).any(|_| synth.clock_and_output() != [0, 0]));
-        synth.control().set_voices_detune(VoiceGroup::First, i8::MIN);
+        synth
+            .control()
+            .set_voices_detune(VoiceGroup::First, i8::MIN);
         assert!(!synth.voice_pitch_valid[0]);
         synth.control().set_voices_detune(VoiceGroup::First, 12);
         assert!(synth.voice_pitch_valid[0]);
@@ -919,13 +919,20 @@ mod tests {
         synth.control().set_voices_detune(VoiceGroup::First, -25);
         assert!(!synth.voice_pitch_valid[0]);
         synth.control().set_voices_detune(VoiceGroup::First, 102);
-        assert_eq!(synth.voices[0].test_target_frequency(), super::MIDI2FREQ[126]);
+        assert_eq!(
+            synth.voices[0].test_target_frequency(),
+            super::MIDI2FREQ[126]
+        );
         synth.control().set_voices_detune(VoiceGroup::First, 103);
         assert!(!synth.voice_pitch_valid[0]);
         synth.control().set_voices_detune(VoiceGroup::First, 0);
-        synth.control().set_voices_freq_detune(VoiceGroup::First, -32);
+        synth
+            .control()
+            .set_voices_freq_detune(VoiceGroup::First, -32);
         assert_eq!(synth.voices[0].test_target_frequency(), 4);
-        synth.control().set_voices_freq_detune(VoiceGroup::First, -33);
+        synth
+            .control()
+            .set_voices_freq_detune(VoiceGroup::First, -33);
         assert!(!synth.voice_pitch_valid[0]);
 
         let mut patch = synth.control().get_current_patch();
@@ -934,7 +941,10 @@ mod tests {
         assert!(synth.control().replace_stored_patch(0, patch));
         synth.load_patch(0).unwrap();
         assert!(synth.voice_pitch_valid[0]);
-        assert_eq!(synth.voices[0].test_target_frequency(), super::MIDI2FREQ[36]);
+        assert_eq!(
+            synth.voices[0].test_target_frequency(),
+            super::MIDI2FREQ[36]
+        );
         synth.note_off(24);
     }
 
@@ -951,7 +961,10 @@ mod tests {
         synth.control().set_voices_freq_detune(VoiceGroup::All, -1);
         let carrier = super::MIDI2FREQ[108] - 5;
         assert_eq!(synth.voices[0].test_target_frequency(), carrier);
-        assert_eq!(synth.voices[1].test_target_frequency(), (u32::from(carrier) * 3).min(u32::from(u16::MAX)) as u16);
+        assert_eq!(
+            synth.voices[1].test_target_frequency(),
+            (u32::from(carrier) * 3).min(u32::from(u16::MAX)) as u16
+        );
         assert_eq!(synth.voices[1].config.freq_detune, 0);
         synth.note_off(108);
         synth.control().set_voices_detune(VoiceGroup::All, i8::MIN);

@@ -142,7 +142,7 @@ pub fn lookup(cutoff: u16, resonance: u16) -> Coefficients {
     } else {
         let lower = i64::from(RECIPROCAL_TABLE[index]);
         let upper = i64::from(RECIPROCAL_TABLE[index + 1]);
-        lower + ((upper - lower) * fraction >> 8)
+        lower + (((upper - lower) * fraction) >> 8)
     };
     finish(g, damping, a1)
 }

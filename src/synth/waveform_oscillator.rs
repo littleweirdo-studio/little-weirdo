@@ -98,7 +98,7 @@ pub struct WaveformOscillator {
     grain_selector: u8,
 
     // time for LFO
-    lfo_time: u16
+    lfo_time: u16,
 }
 
 impl Clockable for WaveformOscillator {
@@ -209,7 +209,7 @@ impl WaveformOscillator {
             waveforms,
             waveform_pointer: config.soundbank_index,
             grain_selector: 0,
-            lfo_time: 0
+            lfo_time: 0,
         };
         if config.grains {
             osc.waveform_pointer = config.grains_seq[osc.grain_selector as usize];
@@ -286,7 +286,10 @@ impl WaveformOscillator {
     }
 
     pub fn get_lfo_config(&mut self) -> WaveformLFOConfig {
-        WaveformLFOConfig { soundbank_index: self.config.soundbank_index, time: self.lfo_time  }
+        WaveformLFOConfig {
+            soundbank_index: self.config.soundbank_index,
+            time: self.lfo_time,
+        }
     }
 
     /// Manipulate frequency with percentage

@@ -144,7 +144,7 @@ pub struct Patch {
     /// External filter settings. Missing in legacy patches that used one filter.
     #[serde(default)]
     pub external_filter_config: Option<FilterConfig>,
-                /// Bit mask of envelopes with inverted ADSR output.
+    /// Bit mask of envelopes with inverted ADSR output.
     #[serde(default)]
     pub reversed_envelopes: u8,
     /// Oscillators (default) or sample playback.
@@ -257,7 +257,8 @@ impl Patch {
                     legacy.extend_from_slice(suffix);
                     if let Ok((patch, [])) = postcard::take_from_bytes::<LegacyPatch>(&legacy) {
                         if (!require_no_external || patch.external_filter_config.is_none())
-                            && (!require_default_gain || patch.digital_gain == default_digital_gain())
+                            && (!require_default_gain
+                                || patch.digital_gain == default_digital_gain())
                             && (!require_internal || !patch.external_filter)
                         {
                             return Ok(patch.into());

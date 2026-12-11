@@ -1,4 +1,3 @@
-use clap::Id;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{Device, Sample, Stream, StreamConfig};
 use crossterm::{
@@ -10,10 +9,10 @@ use crossterm::{
     terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
 };
 use little_weirdo::effects::filter::{
-    shelf_gain_control, shelf_gain_db, FilterConfig, FilterSlope, KindOfFilter,
+    FilterConfig, FilterSlope, KindOfFilter, shelf_gain_control, shelf_gain_db,
 };
 use little_weirdo::synth::data::patches::{BoxedPatch, BoxedPatches, Patches};
-use little_weirdo::synth::noise::{self, NoiseKind};
+use little_weirdo::synth::noise::NoiseKind;
 use little_weirdo::synth::patch::Patch;
 use little_weirdo::synth::sample_voice::{BoxedSample, BoxedSamples};
 use little_weirdo::synth::{
@@ -213,7 +212,6 @@ struct SynthPanel {
     patch_name: String,
     patch_id: u8,
     patch_count: u8,
-    patch_names: Vec<String>,
     patches: Arc<BoxedPatches>,
     lfo_to_filter: i8,
     lfo_to_freq: i8,
@@ -268,21 +266,22 @@ fn main() -> anyhow::Result<()> {
         let path = entry.path();
 
         // Only process JSON files
-        if let Some(extension) = path.extension() {
-            if extension == "raw" {
-                let contents = fs::read(path)?;
-                waveforms.add(BoxedWaveform::new(&contents));
-            }
+        if let Some(extension) = path.extension()
+            && extension == "raw"
+        {
+            let contents = fs::read(path)?;
+            waveforms.add(BoxedWaveform::new(&contents));
         }
     }
 
     let waveforms = Arc::new(waveforms);
 
     let mut samples = BoxedSamples::new();
-    let mut sample_paths: Vec<_> = read_dir(base_path.join("soundbank").join("synth").join("samples"))
-        .unwrap()
-        .filter_map(Result::ok)
-        .collect();
+    let mut sample_paths: Vec<_> =
+        read_dir(base_path.join("soundbank").join("synth").join("samples"))
+            .unwrap()
+            .filter_map(Result::ok)
+            .collect();
     sample_paths.sort_by_key(|dir| dir.file_name());
     for entry in sample_paths {
         let path = entry.path();
@@ -305,7 +304,7 @@ fn main() -> anyhow::Result<()> {
         })
         .collect();
 
-    let patch_dir = "soundbank/synth/patches";
+    let _patch_dir = "soundbank/synth/patches";
 
     // Read all files from the patches directory
     let mut paths: Vec<_> = read_dir(base_path.join("soundbank").join("synth").join("patches"))
@@ -320,14 +319,14 @@ fn main() -> anyhow::Result<()> {
         let path = entry.path();
 
         // Only process JSON files
-        if let Some(extension) = path.extension() {
-            if extension == "json" {
-                let json_content = fs::read_to_string(&path).expect("Failed to read JSON file");
-                // Parse JSON
-                let patch: Patch = serde_json::from_str(&json_content).unwrap();
-                let boxed_patch = BoxedPatch::new(patch);
-                patches.add(boxed_patch);
-            }
+        if let Some(extension) = path.extension()
+            && extension == "json"
+        {
+            let json_content = fs::read_to_string(&path).expect("Failed to read JSON file");
+            // Parse JSON
+            let patch: Patch = serde_json::from_str(&json_content).unwrap();
+            let boxed_patch = BoxedPatch::new(patch);
+            patches.add(boxed_patch);
         }
     }
 
@@ -382,7 +381,7 @@ fn main() -> anyhow::Result<()> {
             FilterSlope::Db24 => 1,
         }
     };
-    let (distortion_enabled, distortion_kind, distortion_threshold) = {
+    let (_distortion_enabled, distortion_kind, distortion_threshold) = {
         let mut s = synth.lock().unwrap();
         s.control().overdrive_settings()
     };
@@ -423,7 +422,7 @@ fn main() -> anyhow::Result<()> {
                     match new_stream {
                         Ok(new_stream) => {
                             stream = new_stream;
-                            let _ = status_tx.send(format!("{name}"));
+                            let _ = status_tx.send(name.to_string());
                         }
                         Err(error) => {
                             let _ = status_tx.send(format!("Audio switch failed: {error}"));
@@ -444,15 +443,8 @@ fn main() -> anyhow::Result<()> {
         drop(midi_connection);
     });
 
-    let mut patch = patches.get_patches_reference(0);
-    let mut amount_of_patches = patches.as_ref().size() as u8;
-
-    let patch_names: Vec<String> = patches
-        .as_ref()
-        .data
-        .iter()
-        .map(|boxed_patch| boxed_patch.data.name.clone())
-        .collect();
+    let patch = patches.get_patches_reference(0);
+    let amount_of_patches = patches.as_ref().size();
 
     let mut panel = SynthPanel {
         fm_enabled: fm.enabled,
@@ -505,7 +497,6 @@ fn main() -> anyhow::Result<()> {
         selected_noise: NoiseKind::None,
         patch_name: patch.name.clone(),
         patch_count: amount_of_patches,
-        patch_names,
         patch_id: 0,
         patches: Arc::clone(&patches),
         main_gain: patch.mixer_config.gain_main,
@@ -692,7 +683,7 @@ fn adjust_selected(
             panel.glide_enabled = !panel.glide_enabled;
             audio_tx.send(AudioCommand::ToggleGlide(panel.glide_enabled))?;
         } else if panel.selected == 2 {
-            if (clockwise) {
+            if clockwise {
                 panel.glide_rate_ms = panel.glide_rate_ms.saturating_add(1);
             } else {
                 panel.glide_rate_ms = panel.glide_rate_ms.saturating_sub(1);
@@ -700,7 +691,7 @@ fn adjust_selected(
             audio_tx.send(AudioCommand::AdjustGlide(panel.glide_rate_ms))?;
         } else if panel.selected == 3 {
             // noise select.
-            if (clockwise) {
+            if clockwise {
                 match panel.selected_noise {
                     NoiseKind::None => panel.selected_noise = NoiseKind::White,
                     NoiseKind::White => panel.selected_noise = NoiseKind::Pink,
@@ -823,59 +814,55 @@ fn adjust_patch_selected(
     audio_tx: &mpsc::Sender<AudioCommand>,
     clockwise: bool,
 ) -> anyhow::Result<()> {
-    let (value) = match panel.selected {
-        0 => {
-            panel.patch_id = step_u8(panel.patch_id, clockwise, 1, 0, panel.patch_count - 1);
+    if panel.selected == 0 {
+        panel.patch_id = step_u8(panel.patch_id, clockwise, 1, 0, panel.patch_count - 1);
 
-            let patch = panel.patches.get_patches_reference(panel.patch_id);
-            panel.patch_name = patch.name.clone();
+        let patch = panel.patches.get_patches_reference(panel.patch_id);
+        panel.patch_name = patch.name.clone();
 
-            panel.fm_enabled = patch.fm_config.enabled;
-            panel.carrier_waveform = patch.fm_config.carrier_waveform;
-            panel.modulator_waveform = patch.fm_config.modulator_waveform;
-            panel.modulation_depth_hz = patch.fm_config.modulation_depth_hz;
+        panel.fm_enabled = patch.fm_config.enabled;
+        panel.carrier_waveform = patch.fm_config.carrier_waveform;
+        panel.modulator_waveform = patch.fm_config.modulator_waveform;
+        panel.modulation_depth_hz = patch.fm_config.modulation_depth_hz;
 
-            let (internal, external) = patch.filter_configs();
-            panel.filter_configs = [internal, external];
-            panel.filter_external = patch.external_filter;
-            panel.distortion_enabled = patch.overdrive_config.enabled;
+        let (internal, external) = patch.filter_configs();
+        panel.filter_configs = [internal, external];
+        panel.filter_external = patch.external_filter;
+        panel.distortion_enabled = patch.overdrive_config.enabled;
 
-            panel.attack_time_ms = patch.envelops[0].attack_time;
-            panel.decay_time_ms = patch.envelops[0].decay_time;
-            panel.sustain_level = patch.envelops[0].sustain_level as u8;
-            panel.release_time_ms = patch.envelops[0].release_time;
+        panel.attack_time_ms = patch.envelops[0].attack_time;
+        panel.decay_time_ms = patch.envelops[0].decay_time;
+        panel.sustain_level = patch.envelops[0].sustain_level as u8;
+        panel.release_time_ms = patch.envelops[0].release_time;
 
-            panel.selected_voice = patch.voices[0].soundbank_index;
-            panel.glide_enabled = patch.voices[0].glide;
-            panel.glide_rate_ms = patch.voices[0].glide_rate;
-            panel.selected_noise = patch.voices[0].noise;
-            panel.main_gain = patch.mixer_config.gain_main;
-            panel.voice_gain = patch.mixer_config.gain_voices[0];
+        panel.selected_voice = patch.voices[0].soundbank_index;
+        panel.glide_enabled = patch.voices[0].glide;
+        panel.glide_rate_ms = patch.voices[0].glide_rate;
+        panel.selected_noise = patch.voices[0].noise;
+        panel.main_gain = patch.mixer_config.gain_main;
+        panel.voice_gain = patch.mixer_config.gain_voices[0];
 
-            panel.lfo_to_filter = patch.routering_config.lfo_to_filter;
-            panel.lfo_to_freq = patch.routering_config.lfo_to_freq;
-            panel.lfo_to_balance = patch.routering_config.lfo_to_balance;
-            panel.lfo_to_freq_amount = patch.routering_config.lfo_to_freq_amount;
+        panel.lfo_to_filter = patch.routering_config.lfo_to_filter;
+        panel.lfo_to_freq = patch.routering_config.lfo_to_freq;
+        panel.lfo_to_balance = patch.routering_config.lfo_to_balance;
+        panel.lfo_to_freq_amount = patch.routering_config.lfo_to_freq_amount;
 
-            panel.lfo_waveform = [
-                patch.lfos[0].soundbank_index,
-                patch.lfos[1].soundbank_index,
-                patch.lfos[2].soundbank_index,
-                patch.lfos[3].soundbank_index,
-            ];
-            panel.lfo_time = [
-                patch.lfos[0].time,
-                patch.lfos[1].time,
-                patch.lfos[2].time,
-                patch.lfos[3].time,
-            ];
+        panel.lfo_waveform = [
+            patch.lfos[0].soundbank_index,
+            patch.lfos[1].soundbank_index,
+            patch.lfos[2].soundbank_index,
+            patch.lfos[3].soundbank_index,
+        ];
+        panel.lfo_time = [
+            patch.lfos[0].time,
+            patch.lfos[1].time,
+            patch.lfos[2].time,
+            patch.lfos[3].time,
+        ];
 
-            refresh_panel_filter(panel);
-            audio_tx.send(AudioCommand::LoadPatch(panel.patch_id))?;
-        }
-        _ => {}
-    };
-    //audio_tx.send(AudioCommand::SetEnvelope(parameter, value))?;
+        refresh_panel_filter(panel);
+        audio_tx.send(AudioCommand::LoadPatch(panel.patch_id))?;
+    }
     Ok(())
 }
 
@@ -884,7 +871,7 @@ fn adjust_routing_selected(
     audio_tx: &mpsc::Sender<AudioCommand>,
     clockwise: bool,
 ) -> anyhow::Result<()> {
-    let (value) = match panel.selected {
+    match panel.selected {
         0 => {
             panel.lfo_to_filter = step_i8(panel.lfo_to_filter, clockwise, 1, -1, 3);
             audio_tx.send(AudioCommand::AdjustRoutingLFO(
@@ -987,7 +974,7 @@ fn adjust_mixer_selected(
     audio_tx: &mpsc::Sender<AudioCommand>,
     clockwise: bool,
 ) -> anyhow::Result<()> {
-    let (value) = match panel.selected {
+    match panel.selected {
         0 => {
             panel.main_gain = step_u8(panel.main_gain, clockwise, 1, 0, 100);
             audio_tx.send(AudioCommand::AdjustMainVolume(panel.main_gain))?;
@@ -998,7 +985,6 @@ fn adjust_mixer_selected(
         }
         _ => {}
     };
-    //audio_tx.send(AudioCommand::SetEnvelope(parameter, value))?;
     Ok(())
 }
 fn adjust_envelope_selected(
@@ -1355,7 +1341,13 @@ fn draw_panel(frame: &mut ratatui::Frame<'_>, panel: &SynthPanel) {
             3 + panel.keyboard_octave_shift,
             4 + panel.keyboard_octave_shift
         ))
-        .borders(Borders::ALL).padding(Padding { left: 5, right: 5, top: 1, bottom: 0 });
+        .borders(Borders::ALL)
+        .padding(Padding {
+            left: 5,
+            right: 5,
+            top: 1,
+            bottom: 0,
+        });
     let keyboard_area = keyboard_block.inner(layout[2]);
     frame.render_widget(keyboard_block, layout[2]);
     let key_areas = Layout::default()
@@ -1365,13 +1357,20 @@ fn draw_panel(frame: &mut ratatui::Frame<'_>, panel: &SynthPanel) {
     for (index, key_area) in key_areas.iter().enumerate() {
         let note = keyboard_note(index as u8, panel.keyboard_octave_shift);
         let active = panel.held_keyboard_notes.contains(&note);
-        let key = Paragraph::new(format!("{}", if active { "██▓▒▒░  ░▒▒▓██" } else { "█▓▒░▒▓█" }))
-            .alignment(Alignment::Center)
-            .style(if active {
-                Style::default().fg(Color::White).bg(Color::LightMagenta)
+        let key = Paragraph::new(
+            (if active {
+                "██▓▒▒░  ░▒▒▓██"
             } else {
-                Style::default().bg(Color::White).fg(Color::LightCyan)
-            });
+                "█▓▒░▒▓█"
+            })
+            .to_string(),
+        )
+        .alignment(Alignment::Center)
+        .style(if active {
+            Style::default().fg(Color::White).bg(Color::LightMagenta)
+        } else {
+            Style::default().bg(Color::White).fg(Color::LightCyan)
+        });
         frame.render_widget(key, *key_area);
     }
 
@@ -1486,16 +1485,16 @@ fn draw_panel(frame: &mut ratatui::Frame<'_>, panel: &SynthPanel) {
                 "├──LFO to Balance     : {}",
                 on_off_select(panel.lfo_to_balance)
             ),
-            format!("└──LFO 0"),
+            "└──LFO 0".to_string(),
             format!("│   ├─ LFO Waveform   : {}", panel.lfo_waveform[0]),
             format!("│   └─ LFO Time       : {}", panel.lfo_time[0]),
-            format!("└──LFO 1"),
+            "└──LFO 1".to_string(),
             format!("│   ├─ LFO Waveform   : {}", panel.lfo_waveform[1]),
             format!("│   └─ LFO Time       : {}", panel.lfo_time[1]),
-            format!("└──LFO 2"),
+            "└──LFO 2".to_string(),
             format!("│   ├─ LFO Waveform   : {}", panel.lfo_waveform[2]),
             format!("│   └─ LFO Time       : {}", panel.lfo_time[2]),
-            format!("└──LFO 3"),
+            "└──LFO 3".to_string(),
             format!("    ├─ LFO Waveform   : {}", panel.lfo_waveform[3]),
             format!("    └─ LFO Time       : {}", panel.lfo_time[3]),
         ],
@@ -1658,18 +1657,17 @@ fn draw_panel(frame: &mut ratatui::Frame<'_>, panel: &SynthPanel) {
             .split(layout[3]);
         frame.render_stateful_widget(settings, content[0], &mut state);
 
-        let selected_waveform = if (panel.selected == 5) {
-          panel.lfo_waveform[0]
-        } else if (panel.selected == 8) {
+        let selected_waveform = if panel.selected == 5 {
+            panel.lfo_waveform[0]
+        } else if panel.selected == 8 {
             panel.lfo_waveform[1]
-        } else if (panel.selected == 11) {
-             panel.lfo_waveform[2]
+        } else if panel.selected == 11 {
+            panel.lfo_waveform[2]
         } else {
             panel.lfo_waveform[3]
         };
         let chart = draw_waveform(panel, selected_waveform, String::new());
         frame.render_widget(chart, content[1]);
-
     } else {
         frame.render_stateful_widget(settings, layout[3], &mut state);
     }
@@ -1685,16 +1683,10 @@ fn draw_panel(frame: &mut ratatui::Frame<'_>, panel: &SynthPanel) {
     frame.render_widget(footer, layout[4]);
 }
 
-fn midi_note_name(note: u8) -> String {
-    const NOTE_NAMES: [&str; 12] = [
-        "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
-    ];
-    format!("{}{}", NOTE_NAMES[(note % 12) as usize], note / 12 - 1)
-}
-
-fn draw_waveform(panel: &SynthPanel, waveform_index: u8, waveform_name: String) -> Chart {
+fn draw_waveform(panel: &SynthPanel, waveform_index: u8, waveform_name: String) -> Chart<'_> {
     let samples = &panel.waveform_plots[waveform_index as usize];
-    let chart = Chart::new(vec![
+
+    Chart::new(vec![
         Dataset::default()
             .name(format!("Waveform {:03}", waveform_index))
             .graph_type(GraphType::Line)
@@ -1718,8 +1710,7 @@ fn draw_waveform(panel: &SynthPanel, waveform_index: u8, waveform_name: String) 
         Span::raw("-1"),
         Span::raw("0"),
         Span::raw("1"),
-    ]));
-    return chart;
+    ]))
 }
 
 fn build_audio_stream(
@@ -1799,7 +1790,7 @@ fn connect_midi_port(
         },
         (),
     ) {
-        Ok(connection) => (format!("{port_name}"), Some(connection)),
+        Ok(connection) => (port_name.to_string(), Some(connection)),
         Err(error) => (format!("MIDI switch failed: {error}"), None),
     }
 }

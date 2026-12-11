@@ -35,7 +35,7 @@ fn main() {
                 let mut postcard_patch_file =
                     File::create(&output_path).expect("Failed to create output file");
                 postcard_patch_file
-                    .write_all(&serialized)
+                    .write_all(serialized)
                     .expect("Failed to write to file");
 
                 println!("Converted {} to {}", path.display(), output_path.display());

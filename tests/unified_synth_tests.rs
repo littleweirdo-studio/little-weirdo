@@ -19,8 +19,7 @@ fn read_patch(name: &str) -> Patch {
 
 fn pcm(value: i16, frames: usize) -> BoxedSample {
     BoxedSample::new(
-        std::iter::repeat(value.to_le_bytes())
-            .take(frames)
+        std::iter::repeat_n(value.to_le_bytes(), frames)
             .flatten()
             .collect(),
     )
@@ -103,8 +102,15 @@ fn one_synth_plays_oscillator_and_sample_patches_from_one_bank() {
     assert!(peak(&mut synth, 4_000) > 0, "oscillator patch is silent");
 
     synth.load_patch(1).unwrap();
-    assert_eq!(synth.control().source(), SoundSource::Samples(sample_config()));
-    assert_eq!(peak(&mut synth, 4_000), 0, "notes must stop on a source switch");
+    assert_eq!(
+        synth.control().source(),
+        SoundSource::Samples(sample_config())
+    );
+    assert_eq!(
+        peak(&mut synth, 4_000),
+        0,
+        "notes must stop on a source switch"
+    );
     synth.note_on(60, 127);
     assert!(mean(&mut synth, 4_000) > 0, "sample patch is silent");
 
@@ -123,7 +129,10 @@ fn sample_patches_are_polyphonic_and_release_through_the_envelope() {
     synth.note_on(64, 127);
     synth.note_on(67, 127);
     let triple = mean(&mut synth, 6_000);
-    assert!(triple > single * 2, "{triple} should be near three times {single}");
+    assert!(
+        triple > single * 2,
+        "{triple} should be near three times {single}"
+    );
 
     synth.note_off(60);
     synth.note_off(64);
@@ -186,7 +195,10 @@ fn invalid_sample_patches_are_rejected_without_changing_the_synth() {
 
     let mut synth = Synth::with_samples(44_100, 0, patches, waveforms(), samples()).unwrap();
     synth.note_on(60, 127);
-    assert_eq!(synth.load_patch(1), Err(PatchError::Sample(SampleConfigError::MissingSample(9))));
+    assert_eq!(
+        synth.load_patch(1),
+        Err(PatchError::Sample(SampleConfigError::MissingSample(9)))
+    );
     assert_eq!(synth.load_patch(2), Err(PatchError::FmWithSamples));
     assert_eq!(
         synth.load_patch(3),
@@ -194,7 +206,10 @@ fn invalid_sample_patches_are_rejected_without_changing_the_synth() {
     );
     assert_eq!(synth.load_patch(9), Err(PatchError::UnknownPatch(9)));
     assert_eq!(synth.control().source(), SoundSource::Oscillators);
-    assert!(peak(&mut synth, 4_000) > 0, "failed loads must not stop the held note");
+    assert!(
+        peak(&mut synth, 4_000) > 0,
+        "failed loads must not stop the held note"
+    );
 }
 
 #[test]
@@ -216,7 +231,10 @@ fn oscillator_only_controls_are_rejected_for_sample_patches() {
     assert!(!after.fm_config.enabled);
 
     synth.control().change_main_volume(50);
-    assert_eq!(synth.control().get_current_patch().mixer_config.gain_main, 50);
+    assert_eq!(
+        synth.control().get_current_patch().mixer_config.gain_main,
+        50
+    );
 
     synth.load_patch(1).unwrap();
     assert!(synth.control().set_fm_enabled(true));
@@ -228,7 +246,9 @@ fn stored_patches_must_be_playable_and_sources_round_trip() {
     let mut changed = sample_config();
     changed.sample_id = 1;
     changed.base_key = 72;
-    assert!(synth.control().replace_stored_patch(0, sample_patch(changed)));
+    assert!(synth
+        .control()
+        .replace_stored_patch(0, sample_patch(changed)));
     synth.load_patch(0).unwrap();
 
     let saved = synth.control().get_current_patch();
@@ -239,7 +259,9 @@ fn stored_patches_must_be_playable_and_sources_round_trip() {
     assert_eq!(restored.source, saved.source);
 
     changed.sample_id = 7;
-    assert!(!synth.control().replace_stored_patch(0, sample_patch(changed)));
+    assert!(!synth
+        .control()
+        .replace_stored_patch(0, sample_patch(changed)));
     assert!(!synth.control().replace_stored_patch(5, oscillator_patch()));
     assert_eq!(
         synth.control().get_current_patch().source,
@@ -281,7 +303,14 @@ fn bundled_json_and_postcard_patches_match_and_play() {
         .unwrap()
         .filter_map(Result::ok)
         .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "json"))
-        .map(|entry| entry.path().file_stem().unwrap().to_string_lossy().into_owned())
+        .map(|entry| {
+            entry
+                .path()
+                .file_stem()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned()
+        })
         .collect();
     json_names.sort();
     assert!(json_names.iter().any(|name| name.starts_with("sampler_")));
@@ -315,7 +344,10 @@ fn bundled_json_and_postcard_patches_match_and_play() {
             "{name}.lwp is out of date; run little_weirdo_json_to_postcard"
         );
         if name.starts_with("sampler_") {
-            assert!(matches!(from_json.source, SoundSource::Samples(_)), "{name}");
+            assert!(
+                matches!(from_json.source, SoundSource::Samples(_)),
+                "{name}"
+            );
         }
 
         let mut synth = Synth::with_samples(

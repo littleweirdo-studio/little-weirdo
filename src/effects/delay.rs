@@ -57,7 +57,6 @@ impl Delay {
 
     pub fn reset(&mut self) {
         if self.config.delay_decrease_percentage != 0 {
-            //self.buffer.clear();
             self.delay_cycle_remaining = 0;
             self.initial_cycle_completed = false;
             self.current_feedback_percentage = self.config.feedback_percentage;
