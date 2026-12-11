@@ -12,7 +12,7 @@ use crate::{
     },
     synth::{
         noise::NoiseKind,
-        patch::{Patch, SynthConfiguration, SynthMode},
+        patch::{Patch, SoundSource, SynthConfiguration, SynthMode},
     },
 };
 extern crate alloc;
@@ -146,7 +146,7 @@ mod mode_tests {
             assert_eq!(synth.voices[i].config.soundbank_index, (i % 2) as u8);
             assert_eq!(synth.voices[i].config.detune, if i % 2 == 0 { 8 } else { i as i8 });
         }
-        synth.load_patch(0);
+        synth.load_patch(0).unwrap();
         assert!(synth.control().fm_settings().0);
         assert_eq!(synth.control().fm_carrier_waveform(), 0);
         synth.control().set_fm_enabled(false);
@@ -171,7 +171,7 @@ mod mode_tests {
         )));
         let mut synth = Synth::new(44_100, 0, Arc::new(patches), Arc::new(waveforms));
         assert_eq!(synth.control().get_current_patch().synth_config.mode, SynthMode::QuadPoly);
-        synth.load_patch(0);
+        synth.load_patch(0).unwrap();
         assert_eq!(synth.control().get_current_patch().synth_config.mode, SynthMode::QuadPoly);
     }
 
@@ -309,7 +309,7 @@ mod mode_tests {
         let bytes = postcard::to_slice(&saved, &mut buffer).unwrap();
         let restored: Patch = postcard::from_bytes(bytes).unwrap();
         assert!(synth.control().replace_stored_patch(0, restored));
-        synth.load_patch(0);
+        synth.load_patch(0).unwrap();
         let loaded = synth.control().get_current_patch();
         assert_eq!(loaded.reversed_envelopes, saved.reversed_envelopes);
         for i in 0..8 {
@@ -380,7 +380,7 @@ mod mode_tests {
         let restored: Patch = postcard::from_bytes(encoded).unwrap();
         assert!(synth.control().replace_stored_patch(0, restored));
         synth.control().change_all_voices_noise(NoiseKind::Brown);
-        synth.load_patch(0);
+        synth.load_patch(0).unwrap();
         let restored = synth.control().get_current_patch();
         for i in 0..8 {
             assert_eq!(restored.voices[i].soundbank_index, 1);
@@ -417,7 +417,7 @@ mod mode_tests {
         let mut fm_patch = all;
         fm_patch.fm_config.enabled = true;
         assert!(synth.control().replace_stored_patch(0, fm_patch));
-        synth.load_patch(0);
+        synth.load_patch(0).unwrap();
         let before = synth.control().get_current_patch();
         synth.control().change_all_voices_noise(NoiseKind::White);
         synth.control().set_glide_enabled(true);
@@ -542,7 +542,7 @@ mod mode_tests {
         let bytes = postcard::to_slice(&saved, &mut buffer).unwrap();
         let restored: Patch = postcard::from_bytes(bytes).unwrap();
         assert!(synth.control().replace_stored_patch(0, restored));
-        synth.load_patch(0);
+        synth.load_patch(0).unwrap();
         let loaded = synth.control().get_current_patch();
         for i in 0..8 {
             assert_eq!(loaded.voices[i].soundbank_index, saved.voices[i].soundbank_index);
@@ -646,7 +646,7 @@ mod mode_tests {
         let bytes = postcard::to_slice(&saved, &mut buffer).unwrap();
         let restored: Patch = postcard::from_bytes(bytes).unwrap();
         assert!(synth.control().replace_stored_patch(0, restored));
-        synth.load_patch(0);
+        synth.load_patch(0).unwrap();
         let loaded = synth.control().get_current_patch();
         for i in 0..8 {
             assert_eq!(loaded.voices[i].soundbank_index, saved.voices[i].soundbank_index);
@@ -708,14 +708,14 @@ mod mode_tests {
             assert!(synth.control().replace_stored_patch(0, restored));
             let other = if mode == SynthMode::Mono { SynthMode::OctoPoly } else { SynthMode::Mono };
             synth.control().set_mode(other);
-            synth.load_patch(0);
+            synth.load_patch(0).unwrap();
             assert_eq!(synth.control().get_current_patch().synth_config.mode, mode);
         }
 
         let mut fm_patch = synth.control().get_current_patch();
         fm_patch.fm_config.enabled = true;
         assert!(synth.control().replace_stored_patch(0, fm_patch));
-        synth.load_patch(0);
+        synth.load_patch(0).unwrap();
         for mode in [SynthMode::Mono, SynthMode::BiPoly, SynthMode::QuadPoly, SynthMode::OctoPoly] {
             synth.control().set_mode(mode);
             assert_eq!(synth.control().get_current_patch().synth_config.mode, SynthMode::QuadPoly);
@@ -789,6 +789,7 @@ impl<'a> SynthControl<'a> {
             external_filter: self.synth.external_filter,
             digital_gain: self.synth.digital_gain,
             external_filter_config: Some(self.synth.external_filter_config),
+            source: self.synth.source,
             reversed_envelopes: self.synth.envelops.iter().enumerate().fold(
                 0,
                 |mask, (index, envelope)| mask | (u8::from(envelope.reversed) << index),
@@ -804,7 +805,17 @@ impl<'a> SynthControl<'a> {
         }
     }
 
+    /// Whether the active patch plays oscillators or samples.
+    pub fn source(&self) -> SoundSource {
+        self.synth.source
+    }
+
+    /// Replaces a stored patch, returning `false` if it does not exist or
+    /// cannot be played with this synth's samples.
     pub fn replace_stored_patch(&mut self, index: u8, patch: Patch) -> bool {
+        if patch.validate(&self.synth.samples).is_err() {
+            return false;
+        }
         let patches = alloc::sync::Arc::make_mut(&mut self.synth.patches);
         let Some(stored_patch) = patches.data.get_mut(index as usize) else {
             return false;
@@ -813,18 +824,25 @@ impl<'a> SynthControl<'a> {
         true
     }
 
-    pub fn change_all_voices(&mut self, voice_id: u8) {
-        self.change_voices(VoiceGroup::All, voice_id);
+    /// Change the waveform of all oscillators.
+    ///
+    /// Oscillator controls return `false` without changes while a sample
+    /// patch is active.
+    pub fn change_all_voices(&mut self, voice_id: u8) -> bool {
+        self.change_voices(VoiceGroup::All, voice_id)
     }
 
     /// Change the waveform of the selected oscillator group, or all FM carriers.
-    pub fn change_voices(&mut self, group: VoiceGroup, voice_id: u8) {
+    pub fn change_voices(&mut self, group: VoiceGroup, voice_id: u8) -> bool {
+        if self.synth.sample_voices.is_some() {
+            return false;
+        }
         if self.synth.fm_config.enabled {
             self.synth.fm_config.carrier_waveform = voice_id;
             for voice in self.synth.voices.iter_mut().step_by(2) {
                 voice.change_waveform(voice_id);
             }
-            return;
+            return true;
         }
         for i in 0..AMOUNT_OF_VOICES {
             if !group.contains(i) || (self.synth.fm_config.enabled && i % 2 == 1) {
@@ -834,14 +852,18 @@ impl<'a> SynthControl<'a> {
             config.soundbank_index = voice_id;
             self.synth.voices[i].reload(config);
         }
+        true
     }
 
-    pub fn change_all_voices_noise(&mut self, noise: NoiseKind) {
-        self.change_voices_noise(VoiceGroup::All, noise);
+    pub fn change_all_voices_noise(&mut self, noise: NoiseKind) -> bool {
+        self.change_voices_noise(VoiceGroup::All, noise)
     }
 
     /// Change the noise source of the selected oscillator group.
-    pub fn change_voices_noise(&mut self, group: VoiceGroup, noise: NoiseKind) {
+    pub fn change_voices_noise(&mut self, group: VoiceGroup, noise: NoiseKind) -> bool {
+        if self.synth.sample_voices.is_some() {
+            return false;
+        }
         for i in 0..AMOUNT_OF_VOICES {
             if !group.contains(i) || (self.synth.fm_config.enabled && i % 2 == 1) {
                 continue;
@@ -851,26 +873,35 @@ impl<'a> SynthControl<'a> {
             config.noise = noise;
             self.synth.voices[i].reload(config);
         }
+        true
     }
 
     /// Set semitone detuning for the selected oscillator group.
-    pub fn set_voices_detune(&mut self, group: VoiceGroup, detune: i8) {
+    pub fn set_voices_detune(&mut self, group: VoiceGroup, detune: i8) -> bool {
+        if self.synth.sample_voices.is_some() {
+            return false;
+        }
         for i in 0..AMOUNT_OF_VOICES {
             if group.contains(i) && !(self.synth.fm_config.enabled && i % 2 == 1) {
                 self.synth.voices[i].config.detune = detune;
             }
         }
         self.synth.retune_active_voices(group);
+        true
     }
 
     /// Set frequency detuning in hertz for the selected oscillator group.
-    pub fn set_voices_freq_detune(&mut self, group: VoiceGroup, detune: i8) {
+    pub fn set_voices_freq_detune(&mut self, group: VoiceGroup, detune: i8) -> bool {
+        if self.synth.sample_voices.is_some() {
+            return false;
+        }
         for i in 0..AMOUNT_OF_VOICES {
             if group.contains(i) && !(self.synth.fm_config.enabled && i % 2 == 1) {
                 self.synth.voices[i].config.freq_detune = detune;
             }
         }
         self.synth.retune_active_voices(group);
+        true
     }
 
     pub fn change_lfo(&mut self, id: u8, waveform: u8, timing: u16) {
@@ -1304,9 +1335,14 @@ impl<'a> SynthControl<'a> {
 
     /// Enable or disable FM, stopping active notes and retaining non-FM oscillator settings.
     /// Enabling FM selects QuadPoly; disabling it leaves QuadPoly selected.
-    pub fn set_fm_enabled(&mut self, enabled: bool) {
+    ///
+    /// Returns `false` without changes while a sample patch is active.
+    pub fn set_fm_enabled(&mut self, enabled: bool) -> bool {
+        if self.synth.sample_voices.is_some() {
+            return false;
+        }
         if self.synth.fm_config.enabled == enabled {
-            return;
+            return true;
         }
         let voices = self.get_current_patch().voices;
         self.synth.all_note_off();
@@ -1328,6 +1364,7 @@ impl<'a> SynthControl<'a> {
         if !enabled {
             self.split_envelope_routes();
         }
+        true
     }
 
     pub fn adjust_fm_modulator_waveform(&mut self, clockwise: bool) {
@@ -1420,12 +1457,15 @@ impl<'a> SynthControl<'a> {
         };
     }
 
-    pub fn set_glide_enabled(&mut self, enabled: bool) {
-        self.set_voices_glide_enabled(VoiceGroup::All, enabled);
+    pub fn set_glide_enabled(&mut self, enabled: bool) -> bool {
+        self.set_voices_glide_enabled(VoiceGroup::All, enabled)
     }
 
     /// Enable or disable glide for the selected oscillator group.
-    pub fn set_voices_glide_enabled(&mut self, group: VoiceGroup, enabled: bool) {
+    pub fn set_voices_glide_enabled(&mut self, group: VoiceGroup, enabled: bool) -> bool {
+        if self.synth.sample_voices.is_some() {
+            return false;
+        }
         for i in 0..AMOUNT_OF_VOICES {
             if !group.contains(i) || (self.synth.fm_config.enabled && i % 2 == 1) {
                 continue;
@@ -1435,16 +1475,20 @@ impl<'a> SynthControl<'a> {
             config.glide_rate = 10;
             self.synth.voices[i].reload(config);
         }
+        true
     }
 
-    pub fn set_glide_time(&mut self, time: u8) {
-        self.set_voices_glide_time(VoiceGroup::All, time);
+    pub fn set_glide_time(&mut self, time: u8) -> bool {
+        self.set_voices_glide_time(VoiceGroup::All, time)
     }
 
     /// Set the glide time for the selected oscillator group; zero leaves it unchanged.
-    pub fn set_voices_glide_time(&mut self, group: VoiceGroup, time: u8) {
+    pub fn set_voices_glide_time(&mut self, group: VoiceGroup, time: u8) -> bool {
+        if self.synth.sample_voices.is_some() {
+            return false;
+        }
         if time == 0 {
-            return;
+            return true;
         }
 
         for i in 0..AMOUNT_OF_VOICES {
@@ -1455,6 +1499,7 @@ impl<'a> SynthControl<'a> {
             config.glide_rate = time;
             self.synth.voices[i].reload(config);
         }
+        true
     }
 
     pub fn toggle_delay(&mut self) {

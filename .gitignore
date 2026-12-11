@@ -8,3 +8,4 @@
 *.bin
 /*.json
 Cargo.lock
+.agents

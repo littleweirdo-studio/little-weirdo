@@ -79,7 +79,7 @@ fn digital_gain_roundtrips_and_legacy_postcard_defaults_to_unity() {
     patch.digital_gain = 300;
     let mut buffer = [0; 512];
     let bytes = postcard::to_slice(&patch, &mut buffer).unwrap();
-    assert!(Patch::from_postcard(&bytes[..bytes.len() - 3]).is_err());
+    assert!(Patch::from_postcard(&bytes[..bytes.len() - 4]).is_err());
 }
 
 #[test]
@@ -314,7 +314,7 @@ fn independent_filter_settings_roundtrip_and_legacy_migration() {
         assert!(matches!(external.kind_of_filter, KindOfFilter::HighShelf));
         assert!(matches!(external.slope, FilterSlope::Db24));
     }
-    for cut in 2..=6 {
+    for cut in 3..=7 {
         assert!(Patch::from_postcard(&bytes[..bytes.len() - cut]).is_err());
     }
 }
@@ -358,7 +358,7 @@ fn legacy_external_filter_migrates_and_both_filters_remain_independent() {
     synth.control().toggle_filter();
     assert!(synth.control().filter_config(false).enabled);
     assert!(synth.control().filter_config(true).enabled);
-    synth.load_patch(0);
+    synth.load_patch(0).unwrap();
     let loaded = synth.control().get_current_patch();
     assert!(loaded.external_filter);
     assert!(!loaded.filter_config.enabled);

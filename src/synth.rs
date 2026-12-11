@@ -5,10 +5,12 @@ pub mod mixer;
 pub mod noise;
 pub mod patch;
 pub mod router;
+pub mod sample_voice;
 pub mod waveform_oscillator;
 use data::waveforms::BoxedWaveforms;
 use effects::Effect;
-use patch::{FmConfiguration, SynthMode};
+use patch::{FmConfiguration, PatchError, SoundSource, SynthMode};
+use sample_voice::{BoxedSamples, SampleVoice};
 use router::Router;
 extern crate alloc;
 use alloc::sync::Arc;
@@ -16,7 +18,7 @@ use alloc::sync::Arc;
 use crate::{
     effects::{self, bitcrunch::Bitcrunch, delay::Delay, flanger::Flanger, overdrive::Overdrive},
     math,
-    synth::data::patches::{BoxedPatches, Patches},
+    synth::data::patches::BoxedPatches,
 };
 
 use self::{
@@ -44,6 +46,10 @@ pub struct Synth {
     sample_rate: u16,
     /// Array of waveform oscillators for generating sounds
     voices: [waveform_oscillator::WaveformOscillator; AMOUNT_OF_VOICES],
+    /// Sample players; `Some` only while the active patch uses a sample source.
+    sample_voices: Option<[SampleVoice; AMOUNT_OF_VOICES]>,
+    samples: Arc<BoxedSamples>,
+    source: SoundSource,
     /// Oscillator settings retained while odd voices act as FM modulators.
     non_fm_voices: [waveform_oscillator::WaveformOscillatorConfig; AMOUNT_OF_VOICES],
     /// Per-voice velocity tracking to prevent release cutoffs
@@ -118,27 +124,61 @@ impl Synth {
         self.filter.coefficient_cache_capacity()
     }
 
-    /// Creates a new instance of the LttL Weirdo Wavetable Synthesizer.
+    /// Creates a synthesizer for oscillator patches.
     ///
-    /// # Arguments
-    /// * `sample_rate` - The sample rate of the synthesizer, in Hz.
-    /// * `patch` - A `Patch` struct containing configuration data for the Synthesizer.
-    /// * `wavetables` - Shared reference to wavetables for oscillator waveforms
-    ///
-    /// # Returns
-    /// A new `Synth` instance with the specified configuration.
+    /// # Panics
+    /// Panics if the patch cannot be played without samples; use
+    /// [`Synth::with_samples`] for sample patches or to handle errors.
     pub fn new(
         sample_rate: u16,
         patch_selected: u8,
         patches: alloc::sync::Arc<BoxedPatches>,
         waveforms: alloc::sync::Arc<BoxedWaveforms>,
     ) -> Self {
-        let patch = patches.get_patches_reference(patch_selected);
+        Self::with_samples(
+            sample_rate,
+            patch_selected,
+            patches,
+            waveforms,
+            Arc::new(BoxedSamples::new()),
+        )
+        .expect("patch needs samples; use Synth::with_samples")
+    }
+
+    /// Creates a synthesizer that can play oscillator and sample patches.
+    ///
+    /// # Arguments
+    /// * `sample_rate` - The sample rate of the synthesizer, in Hz.
+    /// * `patch_selected` - Index of the patch to start with.
+    /// * `patches` - Shared patch bank, which may mix both source kinds.
+    /// * `waveforms` - Shared waveforms for oscillators and LFOs.
+    /// * `samples` - Shared PCM samples for sample patches.
+    ///
+    /// # Errors
+    /// Returns an error if the patch does not exist or cannot be played.
+    pub fn with_samples(
+        sample_rate: u16,
+        patch_selected: u8,
+        patches: alloc::sync::Arc<BoxedPatches>,
+        waveforms: alloc::sync::Arc<BoxedWaveforms>,
+        samples: alloc::sync::Arc<BoxedSamples>,
+    ) -> Result<Self, PatchError> {
+        let patch = patches
+            .data
+            .get(patch_selected as usize)
+            .ok_or(PatchError::UnknownPatch(patch_selected))?
+            .data
+            .as_ref();
+        patch.validate(&samples)?;
+        let sample_voices = Self::init_sample_voices(patch.source, &samples)?;
         let (internal_filter, external_filter_config) = patch.filter_configs();
         let mut synth = Self {
             patch_name: patch.name.clone(),
             sample_rate,
             voices: Synth::init_voices(sample_rate, patch, Arc::clone(&waveforms)),
+            sample_voices,
+            samples,
+            source: patch.source,
             non_fm_voices: patch.voices,
             fm_config: patch.fm_config,
             envelops: Synth::init_envs(sample_rate, patch),
@@ -169,7 +209,22 @@ impl Synth {
         if !synth.fm_config.enabled {
             synth.control().split_envelope_routes();
         }
-        synth
+        Ok(synth)
+    }
+
+    /// Builds sample players for a sample source; oscillator sources have none.
+    fn init_sample_voices(
+        source: SoundSource,
+        samples: &Arc<BoxedSamples>,
+    ) -> Result<Option<[SampleVoice; AMOUNT_OF_VOICES]>, PatchError> {
+        match source {
+            SoundSource::Oscillators => Ok(None),
+            SoundSource::Samples(config) => {
+                array_init::try_array_init(|_| SampleVoice::new(config, Arc::clone(samples)))
+                    .map(Some)
+                    .map_err(PatchError::from)
+            }
+        }
     }
 
     /// Initialize envelope generators with given parameters
@@ -273,10 +328,25 @@ impl Synth {
     /// Loads a synth patch into the LttL Weirdo Wavetable Synthesizer engine, configuring all necessary components.
     ///
     /// # Arguments
-    /// * `patch` - A `Patch` struct containing configuration data for the LttL Weirdo Wavetable Synthesizer engine.
+    /// * `patch_selected` - Index of the patch in the patch bank.
     ///
-    pub fn load_patch(&mut self, patch_selected: u8) {
-        let patch = self.patches.get_patches_reference(patch_selected);
+    /// Switching to or from a sample patch stops all active notes. A patch
+    /// that does not exist or cannot be played leaves the synth unchanged.
+    pub fn load_patch(&mut self, patch_selected: u8) -> Result<(), PatchError> {
+        let patches = Arc::clone(&self.patches);
+        let patch = patches
+            .data
+            .get(patch_selected as usize)
+            .ok_or(PatchError::UnknownPatch(patch_selected))?
+            .data
+            .as_ref();
+        patch.validate(&self.samples)?;
+        let sample_voices = Self::init_sample_voices(patch.source, &self.samples)?;
+        if self.sample_voices.is_some() || sample_voices.is_some() {
+            self.all_note_off();
+        }
+        self.sample_voices = sample_voices;
+        self.source = patch.source;
         self.patch_name = patch.name.clone();
         self.mode = if patch.fm_config.enabled {
             SynthMode::QuadPoly
@@ -326,6 +396,7 @@ impl Synth {
         }
         self.voice_pitch_valid.fill(true);
         self.retune_active_voices(control::VoiceGroup::All);
+        Ok(())
     }
 
     pub fn all_note_off(&mut self) {
@@ -333,6 +404,9 @@ impl Synth {
         self.voice_velocities = [0; AMOUNT_OF_VOICES];
         for i in 0..AMOUNT_OF_VOICES {
             self.envelops[i].reset();
+        }
+        if let Some(voices) = self.sample_voices.as_mut() {
+            voices.iter_mut().for_each(SampleVoice::stop);
         }
     }
 
@@ -353,7 +427,11 @@ impl Synth {
         let mut mono_sound: i16;
 
         // FM uses adjacent oscillator slots as carrier/modulator pairs.
-        if self.fm_config.enabled {
+        if let Some(sample_voices) = self.sample_voices.as_mut() {
+            for (output, voice) in generate_voices.iter_mut().zip(sample_voices.iter_mut()) {
+                *output = voice.clock(None);
+            }
+        } else if self.fm_config.enabled {
             for carrier_index in (0..AMOUNT_OF_VOICES).step_by(2) {
                 let modulator = self.voices[carrier_index + 1].clock(None) as i64;
                 let offset = (modulator * self.fm_config.modulation_depth_hz as i64 * 5
@@ -421,7 +499,10 @@ impl Synth {
         mono_sound = voice_mix.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
 
         // Apply filter effect
-        if self.router.config.lfo_to_freq != -1 && self.router.config.lfo_to_freq < 4 {
+        if self.sample_voices.is_none()
+            && self.router.config.lfo_to_freq != -1
+            && self.router.config.lfo_to_freq < 4
+        {
             self.voices[0].manipulate_freq(
                 generate_lfos[self.router.config.lfo_to_freq as usize] as u8,
                 self.router.config.lfo_to_freq_amount,
@@ -515,11 +596,30 @@ impl Synth {
 
                     self.voice_velocities[voice_index] = norm_velocity;
 
-                    self.tune_voice(voice_index, note, false);
+                    if self.sample_voices.is_some() {
+                        self.start_sample_voice(voice_index, note);
+                    } else {
+                        self.tune_voice(voice_index, note, false);
+                    }
                     self.envelops[env_index].open_gate();
                 }
             }
         }
+    }
+
+    /// Restarts one sample player on `note`; notes it cannot play stay silent.
+    fn start_sample_voice(&mut self, voice_index: usize, note: u8) {
+        let (SoundSource::Samples(config), Some(voices)) =
+            (self.source, self.sample_voices.as_mut())
+        else {
+            return;
+        };
+        let voice = &mut voices[voice_index];
+        let playable = voice.reload(config).is_ok() && voice.set_note(note);
+        if playable {
+            voice.open_gate();
+        }
+        self.voice_pitch_valid[voice_index] = playable;
     }
 
     fn tuned_frequency(&self, voice_index: usize, note: u8) -> Option<u16> {
@@ -558,6 +658,9 @@ impl Synth {
     }
 
     fn retune_active_voices(&mut self, group: control::VoiceGroup) {
+        if self.sample_voices.is_some() {
+            return;
+        }
         let voices_per_note = self.voices_per_note();
         let stride = if self.fm_config.enabled { 2 } else { 1 };
         for note_index in 0..self.max_active_notes() {
@@ -698,7 +801,7 @@ mod tests {
         let mut synth = tuning_synth(false);
         assert_eq!(synth.filter_cache_capacity(), 0);
         synth.set_filter_cache_capacity(128).unwrap();
-        synth.load_patch(0);
+        synth.load_patch(0).unwrap();
         assert_eq!(synth.filter_cache_capacity(), 128);
         assert!(synth.set_filter_cache_capacity(usize::MAX).is_err());
         assert_eq!(synth.filter_cache_capacity(), 128);
@@ -736,7 +839,7 @@ mod tests {
         assert!(boosted.control().replace_stored_patch(0, saved));
         boosted.control().set_digital_gain(0);
         assert_eq!(boosted.clock_and_output(), [0, 0]);
-        boosted.load_patch(0);
+        boosted.load_patch(0).unwrap();
         assert_eq!(boosted.control().get_current_patch().digital_gain, 300);
     }
 
@@ -799,7 +902,7 @@ mod tests {
         let restored: Patch = postcard::from_bytes(bytes).unwrap();
         assert!(synth.control().replace_stored_patch(0, restored));
         synth.note_off(24);
-        synth.load_patch(0);
+        synth.load_patch(0).unwrap();
         let loaded = synth.control().get_current_patch();
         assert_eq!(loaded.voices[0].detune, 12);
         assert_eq!(loaded.voices[0].freq_detune, 1);
@@ -829,7 +932,7 @@ mod tests {
         patch.voices[0].detune = 12;
         patch.voices[0].freq_detune = 0;
         assert!(synth.control().replace_stored_patch(0, patch));
-        synth.load_patch(0);
+        synth.load_patch(0).unwrap();
         assert!(synth.voice_pitch_valid[0]);
         assert_eq!(synth.voices[0].test_target_frequency(), super::MIDI2FREQ[36]);
         synth.note_off(24);

@@ -29,7 +29,7 @@ We are iteration on revision 3.0. Soon to be released.
 - ✅ `no_std` library optimized for embedded devices
 - ✅ Lightweight and efficient (no floating point calculations)
 - ✅ WAVEFORM (table) based additive/subtractive and granular (sort-of) synthesizer.
-- ✅ SAMPLER (sound-font-a-like) based synthesizer
+- ✅ SAMPLER (sound-font-a-like) patches, playable by the same synth as the oscillator patches
 - ✅ Customizable patches
 - ✅ Real-time audio processing (distortion/overdrive, filter, delay, bit-crunch, lfo, ring-modulation)
 - ✅ Modular architecture for easy extension
@@ -103,7 +103,6 @@ fn main() {
 ## Examples
 
 - **[Little Weirdo Streaming Audio With MIDI](examples/little_weirdo_synth_streaming_audio_with_midi.rs)**: Run Little Weirdo as a MIDI device while outputting to a local Audio Output.
-- **[Little Weirdo Sampler Streaming Audio With MIDI](examples/little_weirdo_sampler_streaming_audio_with_midi.rs)**: Run Little Weirdo Sampler as a MIDI device while outputting to a local Audio Output.
 - **[Little Weirdo Patch Tester](examples/little_weirdo_patch_tester.rs)**: Play with patches for Little Weirdo.
 - **[Little Weirdo Generate Soundbank](examples/little_weirdo_generate_soundbanks.rs)**: Generate your own Soundbank using Wavetable samples from AKWF.
 
@@ -141,7 +140,17 @@ cutoff for the host. Legacy patches retain their selected filter and leave the
 other disabled. Use `Patch::from_postcard` to read current and older patches.
 Little Commando can edit both settings, but its audio has no external codec.
 - [synth patches](examples/soundbank/synth/patches/original/) for examples.
-- [sampler patches](examples/soundbank/sampler/patches/) for examples.
+- Sample patches (`sampler_*.json`) live in the same folder. A patch selects its
+  sound with `source`: `"Oscillators"` (default) or `{"Samples": {...}}`
+  (`sample_id`, `is_drums`, `loop_start`, `loop_end`, `one_shot`, `base_key`).
+  One synth plays both kinds; create it with `Synth::with_samples` and the
+  sample set. Loading a patch returns `Result<(), PatchError>`, switching
+  between oscillator and sample patches stops active notes, and sample patches
+  reject FM and oscillator-only controls (they return `false`). SoundFont files
+  and key zones are not supported. Patches saved before `source` existed still
+  load through `Patch::from_postcard`.
+- The former `wavetable::WavetableSynth` was removed; use `Synth::with_samples`
+  with the converted `sampler_*` patches instead.
 
 ## Documentation
 

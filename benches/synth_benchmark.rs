@@ -49,12 +49,12 @@ pub fn criterion_benchmark(c: &mut Criterion) {
     c.bench_function("Little Weirdo Synth Clock and Output Patch - Clean", |b| {
         b.iter(|| synth.clock_and_output())
     });
-    synth.load_patch(1);
+    synth.load_patch(1).unwrap();
     c.bench_function(
         "Little Weirdo Synth Clock and Output Patch - Clean - Full Effects",
         |b| b.iter(|| synth.clock_and_output()),
     );
-    synth.load_patch(2);
+    synth.load_patch(2).unwrap();
     c.bench_function(
         "Little Weirdo Synth Clock and Output Patch - Clean - Full Effects - No Filter",
         |b| b.iter(|| synth.clock_and_output()),

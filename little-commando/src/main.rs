@@ -15,6 +15,7 @@ use little_weirdo::effects::filter::{
 use little_weirdo::synth::data::patches::{BoxedPatch, BoxedPatches, Patches};
 use little_weirdo::synth::noise::{self, NoiseKind};
 use little_weirdo::synth::patch::Patch;
+use little_weirdo::synth::sample_voice::{BoxedSample, BoxedSamples};
 use little_weirdo::synth::{
     self,
     data::waveforms::{BoxedWaveform, BoxedWaveforms, Waveforms},
@@ -276,6 +277,21 @@ fn main() -> anyhow::Result<()> {
     }
 
     let waveforms = Arc::new(waveforms);
+
+    let mut samples = BoxedSamples::new();
+    let mut sample_paths: Vec<_> = read_dir(base_path.join("soundbank").join("synth").join("samples"))
+        .unwrap()
+        .filter_map(Result::ok)
+        .collect();
+    sample_paths.sort_by_key(|dir| dir.file_name());
+    for entry in sample_paths {
+        let path = entry.path();
+        if path.extension().is_some_and(|extension| extension == "raw") {
+            samples.add(BoxedSample::new(fs::read(path)?));
+        }
+    }
+    let samples = Arc::new(samples);
+
     let waveform_plots = (0..waveforms.len())
         .map(|index| {
             waveforms
@@ -335,12 +351,16 @@ fn main() -> anyhow::Result<()> {
         (!midi_ports.is_empty()).then_some(selected_midi_port),
         audio_tx.clone(),
     );
-    let synth = Arc::new(Mutex::new(synth::Synth::new(
-        config.sample_rate.min(u16::MAX as u32) as u16,
-        0,
-        Arc::clone(&patches),
-        Arc::clone(&waveforms),
-    )));
+    let synth = Arc::new(Mutex::new(
+        synth::Synth::with_samples(
+            config.sample_rate.min(u16::MAX as u32) as u16,
+            0,
+            Arc::clone(&patches),
+            Arc::clone(&waveforms),
+            Arc::clone(&samples),
+        )
+        .expect("bundled patches must be playable"),
+    ));
 
     // Query initial effect states directly from the synth
     let (delay_enabled, delay_time_ms, delay_mix, delay_feedback) = {
@@ -1894,7 +1914,8 @@ fn process_command(synth: &mut synth::Synth, command: AudioCommand) {
             control.change_all_voices_volume(value);
         }
         AudioCommand::LoadPatch(value) => {
-            synth.load_patch(value);
+            // An unplayable patch is rejected and the current one stays loaded.
+            let _ = synth.load_patch(value);
         }
         AudioCommand::AdjustLFO(id, waveform, time) => {
             let mut control = synth.control();

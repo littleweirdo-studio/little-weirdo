@@ -6,6 +6,7 @@ use little_weirdo::synth::{
         waveforms::{BoxedWaveform, BoxedWaveforms},
     },
     patch::Patch,
+    sample_voice::{BoxedSample, BoxedSamples},
 };
 use std::{
     fs::{self, read_dir, File},
@@ -44,6 +45,17 @@ fn main() {
     // Create an Arc (thread-safe reference) to the wavetables
     let wt = Arc::new(wt_on_heap);
 
+    // Samples used by the sampler patches in the same patch bank
+    let mut samples = BoxedSamples::new();
+    for id in 0..16 {
+        let filename = format!(
+            "examples/soundbank/wavetable/samples/src/{:03}_sample.raw",
+            id
+        );
+        samples.add(BoxedSample::new(fs::read(filename).unwrap()));
+    }
+    let samples = Arc::new(samples);
+
     let path = "examples/soundbank/synth/patches/original".to_string();
     let mut paths: Vec<_> = read_dir(path).unwrap().filter_map(Result::ok).collect();
     let mut patches = BoxedPatches::new();
@@ -70,15 +82,21 @@ fn main() {
     let patches_heap = Arc::new(patches);
 
     // Create a new synthesizer instance with specified parameters
-    let mut synth: synth::Synth =
-        synth::Synth::new(44100, 2, Arc::clone(&patches_heap), Arc::clone(&wt));
+    let mut synth: synth::Synth = synth::Synth::with_samples(
+        44100,
+        2,
+        Arc::clone(&patches_heap),
+        Arc::clone(&wt),
+        samples,
+    )
+    .unwrap();
 
     // Array to track clipping occurrences
     let mut clipped: [i32; 2] = [0; 2];
 
     // Test notes from MIDI note 24 to 69 (about 5 octaves)
     for patch_index in 0..amount_of_patches {
-        synth.load_patch(patch_index as u8);
+        synth.load_patch(patch_index as u8).unwrap();
         let active_patch = &patches_heap.get_patches_reference(patch_index as u8);
         println!("{:}", active_patch.name);
         // Create WAV writer to output audio data

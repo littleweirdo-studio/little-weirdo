@@ -78,13 +78,18 @@
 //! }
 //! ```
 //!
-//! Example usage of the sample (sound-font-a-like) based synthesizer components:
+//! The same synth also plays sample (sound-font-a-like) patches. A patch picks its
+//! source with `source`: oscillators (default) or samples. Pass the sample set with
+//! `Synth::with_samples`; patches of both kinds can live in one bank:
 //! ```rust
-//! use little_weirdo::wavetable::{
-//!     self,
-//!     sample_voice::{BoxedSample, BoxedSamples},
-//!     data::patches::{BoxedSamplerPatch, BoxedSamplerPatches},
+//! use little_weirdo::synth::{
+//!     data::{
+//!         patches::{BoxedPatch, BoxedPatches},
+//!         waveforms::BoxedWaveforms,
+//!     },
 //!     patch::Patch,
+//!     sample_voice::{BoxedSample, BoxedSamples},
+//!     Synth,
 //! };
 //!
 //! use std::{fs, sync::Arc};
@@ -94,30 +99,32 @@
 //! fn main() {
 //!     // Create a collection of samples and load them from files.
 //!     let mut samples = BoxedSamples::new();
-//!     for id in 0..15 {
+//!     for id in 0..16 {
 //!         let filename = format!("examples/soundbank/wavetable/samples/src/{:03}_sample.raw", id);
-//!         let contents = fs::read(filename).unwrap();
-//!         samples.add(BoxedSample::new(contents));
+//!         samples.add(BoxedSample::new(fs::read(filename).unwrap()));
 //!     }
 //!
-//!     let samples_on_heap = Arc::new(samples);
-//!     
-//!     // Load a sampler patch into the boxed patch collection used by the library.
-//!     let mut patches = BoxedSamplerPatches::new();
-//!     let patch_data = fs::read("examples/soundbank/wavetable/patches/original/01_piano.json").unwrap();
+//!     // Load a sample patch (`"source": {"Samples": {...}}`) into the patch collection.
+//!     let mut patches = BoxedPatches::new();
+//!     let patch_data = fs::read("examples/soundbank/synth/patches/original/sampler_piano.json").unwrap();
 //!     let patch: Patch = serde_json::from_slice(&patch_data).unwrap();
-//!     patches.add(BoxedSamplerPatch::new(patch));
-//!     let patches = Arc::new(patches);
+//!     patches.add(BoxedPatch::new(patch));
 //!
-//!     // Create a new sampler instance with the patch index and sample set.
-//!     let mut sampler: wavetable::WavetableSynth = wavetable::WavetableSynth::new(SAMPLE_RATE, 0, patches, Arc::clone(&samples_on_heap));
+//!     let mut synth = Synth::with_samples(
+//!         SAMPLE_RATE,
+//!         0,
+//!         Arc::new(patches),
+//!         Arc::new(BoxedWaveforms::new()),
+//!         Arc::new(samples),
+//!     )
+//!     .unwrap();
 //!
 //!     // Trigger a note.
-//!     sampler.note_on(60, 100);
+//!     synth.note_on(60, 100);
 //!
 //!     // Get the samples
 //!     for _ in 0..4 {
-//!         let _sample: [i16; 2] = sampler.clock_and_output();
+//!         let _sample: [i16; 2] = synth.clock_and_output();
 //!     }
 //!     println!("___Hi Squeaky Things! can happen at any time ™___");
 //! }
@@ -127,11 +134,6 @@
 /// The Little Weirdo additive/subtractive and granular (sort-of) synthesizer.
 ///
 pub mod synth;
-
-///
-/// The Little Weirdo wavetable (sound-font-a-like) based synthesizer.
-///
-pub mod wavetable;
 
 ///
 /// The Little Weirdo STEP-SEQUENCER

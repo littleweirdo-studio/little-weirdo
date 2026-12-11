@@ -458,6 +458,66 @@
         "mode"
       ],
       "description": "General synthesizer configuration settings"
+    },
+    "source": {
+      "description": "Where voice audio comes from; omitted means \"Oscillators\". Sample patches cannot use FM, and oscillator-only settings (voices, glide, grains, noise, detune, lfo_to_freq) have no effect on them.",
+      "oneOf": [
+        {
+          "const": "Oscillators"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "Samples": {
+              "type": "object",
+              "properties": {
+                "sample_id": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 255,
+                  "description": "Index of the raw 16-bit little-endian mono PCM sample"
+                },
+                "is_drums": {
+                  "type": "boolean",
+                  "description": "MIDI notes from 36 select samples (note - 36) instead of pitch; requires one_shot"
+                },
+                "one_shot": {
+                  "type": "boolean",
+                  "description": "Play once instead of looping"
+                },
+                "loop_start": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "Frame where looping begins; the part before it plays once"
+                },
+                "loop_end": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "Exclusive frame where looping ends; must be after loop_start when looping"
+                },
+                "base_key": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 127,
+                  "description": "MIDI note at which the sample plays at its original pitch"
+                }
+              },
+              "required": [
+                "sample_id",
+                "is_drums",
+                "one_shot",
+                "loop_start",
+                "loop_end",
+                "base_key"
+              ]
+            }
+          },
+          "required": [
+            "Samples"
+          ],
+          "additionalProperties": false
+        }
+      ]
     }
   },
   "required": [

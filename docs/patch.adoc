@@ -131,3 +131,13 @@ mode: 'Mono', 'BiPoly', 'QuadPoly', or 'OctoPoly'
 * **OctoPoly** (`mode: 4`): Eight voices can be active at any time. You can use only use 1 oscillator per voice. 
 
 The mode affects how many voices are allocated and how the voices are configured. The voices are distributed across the available voice slots in a round-robin fashion.
+
+== Sound source
+
+`source` selects what a patch plays: `"Oscillators"` (default, field may be omitted) or
+`{"Samples": {"sample_id", "is_drums", "loop_start", "loop_end", "one_shot", "base_key"}}`.
+Sample patches play raw 16-bit mono PCM supplied to `Synth::with_samples`, shaped by the
+patch envelopes, filter and effects. FM and oscillator-only settings do not apply to them.
+Drum patches map note `36 + n` to sample `n` and must be `one_shot`; looping requires
+`loop_start < loop_end <= sample length`. Postcard patches gain a trailing `source` field;
+`Patch::from_postcard` accepts older data without it.
