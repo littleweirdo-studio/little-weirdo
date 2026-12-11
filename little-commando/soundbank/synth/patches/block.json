@@ -25,7 +25,7 @@
       "glide": false,
       "glide_rate": 10,
       "detune": 0,
-      "freq_detune": 0,
+      "freq_detune": 2,
       "grains": false,
       "grains_seq": [
         0,
@@ -43,8 +43,8 @@
       "soundbank_index": 1,
       "glide": false,
       "glide_rate": 10,
-      "detune": 0,
-      "freq_detune": 0,
+      "detune": 2,
+      "freq_detune": -2,
       "grains": false,
       "grains_seq": [
         0,
@@ -62,8 +62,8 @@
       "soundbank_index": 1,
       "glide": false,
       "glide_rate": 10,
-      "detune": 0,
-      "freq_detune": 0,
+      "detune": 7,
+      "freq_detune": -3,
       "grains": false,
       "grains_seq": [
         0,
@@ -156,51 +156,51 @@
   ],
   "envelops": [
     {
-      "attack_time": 30,
+      "attack_time": 0,
       "decay_time": 145,
-      "release_time": 300,
+      "release_time": 540,
       "sustain_level": 80
     },
     {
-      "attack_time": 30,
+      "attack_time": 0,
       "decay_time": 145,
-      "release_time": 300,
+      "release_time": 540,
       "sustain_level": 80
     },
     {
-      "attack_time": 30,
+      "attack_time": 0,
       "decay_time": 145,
-      "release_time": 300,
+      "release_time": 540,
       "sustain_level": 80
     },
     {
-      "attack_time": 30,
+      "attack_time": 0,
       "decay_time": 145,
-      "release_time": 300,
+      "release_time": 540,
       "sustain_level": 80
     },
     {
-      "attack_time": 30,
+      "attack_time": 0,
       "decay_time": 145,
-      "release_time": 300,
+      "release_time": 540,
       "sustain_level": 80
     },
     {
-      "attack_time": 30,
+      "attack_time": 0,
       "decay_time": 145,
-      "release_time": 300,
+      "release_time": 540,
       "sustain_level": 80
     },
     {
-      "attack_time": 30,
+      "attack_time": 0,
       "decay_time": 145,
-      "release_time": 300,
+      "release_time": 540,
       "sustain_level": 80
     },
     {
-      "attack_time": 30,
+      "attack_time": 0,
       "decay_time": 145,
-      "release_time": 300,
+      "release_time": 540,
       "sustain_level": 80
     }
   ],
@@ -226,21 +226,21 @@
     "cutoff_frequency": 6000,
     "resonance": 7500,
     "kind_of_filter": "Low",
-    "enabled": true,
+    "enabled": false,
     "slope": "Db24"
   },
   "mixer_config": {
     "gain_voices": [
-      50,
-      50,
-      50,
-      50,
-      50,
-      50,
-      50,
-      50
+      10,
+      10,
+      5,
+      8,
+      0,
+      0,
+      0,
+      0
     ],
-    "gain_main": 50,
+    "gain_main": 51,
     "balance": 0
   },
   "overdrive_config": {
@@ -289,7 +289,7 @@
     "lfo_to_freq_amount": 0
   },
   "synth_config": {
-    "mode": "OctoPoly"
+    "mode": "Mono"
   },
   "flanger_config": {
     "enabled": false,
@@ -304,5 +304,16 @@
     "modulator_ratio": 1,
     "modulation_depth_hz": 70,
     "carrier_waveform": 6
-  }
+  },
+  "external_filter": false,
+  "digital_gain": 100,
+  "external_filter_config": {
+    "cutoff_frequency": 6000,
+    "resonance": 7500,
+    "kind_of_filter": "Low",
+    "enabled": false,
+    "slope": "Db24"
+  },
+  "reversed_envelopes": 0,
+  "source": "Oscillators"
 }

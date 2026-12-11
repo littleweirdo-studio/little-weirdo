@@ -2,6 +2,7 @@
 
 use cpal::StreamConfig;
 use cpal::traits::{DeviceTrait, HostTrait};
+use little_weirdo::effects::bitcrunch::BitcrunchConfiguration;
 use little_weirdo::effects::filter::{FilterConfig, FilterSlope};
 use little_weirdo::synth::control::VoiceGroup;
 use little_weirdo::synth::data::patches::{BoxedPatch, BoxedPatches, Patches};
@@ -69,6 +70,7 @@ enum EffectToggle {
     Flanger,
     Filter,
     Distortion,
+    Bitcrunch,
 }
 
 #[derive(Clone, Copy)]
@@ -98,6 +100,7 @@ enum EditCommand {
     ToggleFm(bool),
     LoadPatch(u8),
     SetEnvelope(VoiceGroup, EnvelopeParameter, u16),
+    ReverseEnvelope(VoiceGroup, bool),
     ChangeVoice(VoiceGroup, u8),
     ToggleGlide(VoiceGroup, bool),
     AdjustGlide(VoiceGroup, u8),
@@ -122,6 +125,8 @@ enum AudioCommand {
     AdjustEffect(EffectParameter, bool),
     SelectFilter(bool),
     ToggleEffect(EffectToggle),
+    SetBitcrunchQuantize(u16),
+    SetBitcrunchHold(u8),
     AdjustMainVolume(u8),
     AdjustLFO(u8, u8, u16),
     AdjustRoutingLFO(i8, i8, u16),
@@ -163,6 +168,7 @@ struct SynthPanel {
     distortion_enabled: bool,
     distortion_kind: u8,
     distortion_threshold: u16,
+    bitcrunch: BitcrunchConfiguration,
     editor: editor::Editor,
     edit_pending: bool,
     keyboard_octave_shift: i8,
@@ -453,6 +459,7 @@ fn main() -> anyhow::Result<()> {
         distortion_enabled: patch.overdrive_config.enabled,
         distortion_kind,
         distortion_threshold,
+        bitcrunch: patch.bitcrunch_config,
         editor: editor::Editor::new({
             let mut synth = synth
                 .lock()

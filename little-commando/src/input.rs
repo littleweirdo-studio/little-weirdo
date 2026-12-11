@@ -217,8 +217,8 @@ pub(crate) fn menu_item_count(menu: Menu) -> usize {
     match menu {
         Menu::Fm => 5,
         Menu::Voices => 9,
-        Menu::Effects => 18,
-        Menu::Envelope => 5,
+        Menu::Effects => 21,
+        Menu::Envelope => 6,
         Menu::Live => 1,
         Menu::Devices => 2,
         Menu::SavePatch => 1,
@@ -268,6 +268,7 @@ pub(crate) fn apply_loaded_patch(
         little_weirdo::effects::overdrive::KindOfOverdrive::Softer => 2,
     };
     panel.distortion_threshold = patch.overdrive_config.threshold;
+    panel.bitcrunch = patch.bitcrunch_config;
     panel.delay_enabled = patch.delay_config.enabled;
     panel.delay_time_ms = patch.delay_config.delay_time;
     panel.delay_mix = patch.delay_config.mix_percentage;
@@ -415,6 +416,10 @@ fn adjust_envelope_selected(
         return Ok(());
     }
     let editor = &panel.editor;
+    if panel.selected == 5 {
+        let command = EditCommand::ReverseEnvelope(editor.group(), !editor.reversed_envelope().0);
+        return send_edit(panel, audio_tx, command);
+    }
     let (parameter, value) = match panel.selected {
         1 => (
             EnvelopeParameter::Attack,
@@ -484,6 +489,7 @@ fn adjust_effect_selected(
         4 => Some((EffectToggle::Flanger, &mut panel.flanger_enabled)),
         9 => Some((EffectToggle::Filter, &mut panel.filter_enabled)),
         14 => Some((EffectToggle::Distortion, &mut panel.distortion_enabled)),
+        18 => Some((EffectToggle::Bitcrunch, &mut panel.bitcrunch.enabled)),
         _ => None,
     };
     if let Some((toggle, enabled)) = toggle {
@@ -555,6 +561,31 @@ fn adjust_effect_selected(
             audio_tx.send(AudioCommand::SelectFilter(panel.filter_external))?;
             return Ok(());
         }
+        19 => {
+            let current = panel.bitcrunch.quantize_step.max(1);
+            panel.bitcrunch.quantize_step = if clockwise {
+                current.saturating_mul(2)
+            } else {
+                (current / 2).max(1)
+            };
+            audio_tx.send(AudioCommand::SetBitcrunchQuantize(
+                panel.bitcrunch.quantize_step,
+            ))?;
+            return Ok(());
+        }
+        20 => {
+            panel.bitcrunch.sample_hold_interval = step_u8(
+                panel.bitcrunch.sample_hold_interval,
+                clockwise,
+                1,
+                1,
+                u8::MAX,
+            );
+            audio_tx.send(AudioCommand::SetBitcrunchHold(
+                panel.bitcrunch.sample_hold_interval,
+            ))?;
+            return Ok(());
+        }
         15 => {
             panel.distortion_kind =
                 panel
@@ -563,7 +594,7 @@ fn adjust_effect_selected(
                     % 3;
             EffectParameter::DistortionKind
         }
-        _ => {
+        16 => {
             panel.distortion_threshold = step_u16(
                 panel.distortion_threshold,
                 clockwise,
@@ -573,6 +604,7 @@ fn adjust_effect_selected(
             );
             EffectParameter::DistortionThreshold
         }
+        _ => return Ok(()),
     };
     if (10..=13).contains(&panel.selected) {
         remember_panel_filter(panel);
@@ -665,6 +697,48 @@ mod tests {
         control::VoiceGroup,
         patch::{Patch, SynthMode},
     };
+
+    #[test]
+    fn bitcrunch_controls_step_with_safe_limits_and_follow_loaded_patches() {
+        let mut initial = test_support::patch();
+        initial.bitcrunch_config.quantize_step = 256;
+        initial.bitcrunch_config.sample_hold_interval = 4;
+        let mut panel = test_support::panel(initial.clone());
+        panel.menu = Menu::Effects;
+        let (audio_tx, audio_rx) = mpsc::channel();
+        let (device_tx, _) = mpsc::channel();
+
+        panel.selected = 19;
+        adjust_selected(&mut panel, &audio_tx, &device_tx, true).unwrap();
+        assert_eq!(panel.bitcrunch.quantize_step, 512);
+        assert!(matches!(
+            audio_rx.try_recv(),
+            Ok(AudioCommand::SetBitcrunchQuantize(512))
+        ));
+        panel.bitcrunch.quantize_step = u16::MAX;
+        adjust_selected(&mut panel, &audio_tx, &device_tx, true).unwrap();
+        assert_eq!(panel.bitcrunch.quantize_step, u16::MAX);
+        panel.bitcrunch.quantize_step = 0;
+        adjust_selected(&mut panel, &audio_tx, &device_tx, false).unwrap();
+        assert_eq!(panel.bitcrunch.quantize_step, 1);
+
+        panel.selected = 20;
+        panel.bitcrunch.sample_hold_interval = 1;
+        adjust_selected(&mut panel, &audio_tx, &device_tx, false).unwrap();
+        assert_eq!(panel.bitcrunch.sample_hold_interval, 1);
+        panel.bitcrunch.sample_hold_interval = u8::MAX;
+        adjust_selected(&mut panel, &audio_tx, &device_tx, true).unwrap();
+        assert_eq!(panel.bitcrunch.sample_hold_interval, u8::MAX);
+
+        initial.bitcrunch_config.enabled = true;
+        initial.bitcrunch_config.quantize_step = 123;
+        initial.bitcrunch_config.sample_hold_interval = 7;
+        apply_loaded_patch(&mut panel, &initial);
+        assert!(panel.bitcrunch.enabled);
+        assert_eq!(panel.bitcrunch.quantize_step, 123);
+        assert_eq!(panel.bitcrunch.sample_hold_interval, 7);
+        assert_eq!(menu_item_count(Menu::Effects), 21);
+    }
 
     #[test]
     fn sampled_patches_do_not_enqueue_oscillator_or_fm_commands() {
@@ -766,6 +840,32 @@ mod tests {
             ));
             panel.edit_pending = false;
         }
+    }
+
+    #[test]
+    fn reverse_toggle_targets_selected_envelope_layer() {
+        let mut patch = test_support::patch();
+        patch.synth_config.mode = SynthMode::QuadPoly;
+        patch.routering_config.voices_to_envelop = [0, 1, 0, 1, 0, 1, 0, 1];
+        patch.reversed_envelopes = 1 << 1;
+        let mut panel = test_support::panel(patch);
+        panel.menu = Menu::Envelope;
+        let (audio_tx, audio_rx) = mpsc::channel();
+        let (device_tx, _) = mpsc::channel();
+        assert_eq!(panel.editor.reversed_envelope(), (false, true));
+        panel.editor.step_layer(true);
+        panel.editor.step_layer(true);
+        assert_eq!(panel.editor.reversed_envelope(), (true, false));
+        panel.selected = 5;
+        adjust_selected(&mut panel, &audio_tx, &device_tx, true).unwrap();
+        assert!(matches!(
+            audio_rx.try_recv(),
+            Ok(AudioCommand::Edit(EditCommand::ReverseEnvelope(
+                VoiceGroup::Second,
+                false
+            )))
+        ));
+        assert!(panel.edit_pending);
     }
 
     #[test]

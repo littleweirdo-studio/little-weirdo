@@ -22,6 +22,36 @@ fn shown<T: std::fmt::Display>((value, mixed): (T, bool)) -> String {
     }
 }
 
+fn envelope_points(
+    attack: f64,
+    decay: f64,
+    sustain: f64,
+    sustain_end: f64,
+    release_end: f64,
+    reversed: bool,
+) -> Vec<(f64, f64)> {
+    if reversed {
+        // The synth smooths both note edges; this graph shows the idealized shape.
+        vec![
+            (0.0, 0.0),
+            (0.0, 1.0),
+            (attack, 0.0),
+            (attack + decay, 1.0 - sustain),
+            (sustain_end, 1.0 - sustain),
+            (release_end, 1.0),
+            (release_end, 0.0),
+        ]
+    } else {
+        vec![
+            (0.0, 0.0),
+            (attack, 1.0),
+            (attack + decay, sustain),
+            (sustain_end, sustain),
+            (release_end, 0.0),
+        ]
+    }
+}
+
 fn on_off(enabled: bool) -> &'static str {
     if enabled { "[✔]" } else { "[ ]" }
 }
@@ -315,12 +345,21 @@ pub(crate) fn draw_panel(frame: &mut ratatui::Frame<'_>, panel: &SynthPanel) {
             ),
             format!("   └─  Threshold  : {}", panel.distortion_threshold),
             format!(
-                "└──Filter target  : {}",
+                "├──Filter target  : {}",
                 if panel.filter_external {
                     "External (no codec)"
                 } else {
                     "Internal"
                 }
+            ),
+            format!("└──Bitcrunch      : {}", on_off(panel.bitcrunch.enabled)),
+            format!(
+                "    ├─ Quantize step (×2/÷2): {}",
+                panel.bitcrunch.quantize_step
+            ),
+            format!(
+                "    └─ Sample hold          : {} samples",
+                panel.bitcrunch.sample_hold_interval
             ),
         ],
         Menu::Envelope => vec![
@@ -338,8 +377,15 @@ pub(crate) fn draw_panel(frame: &mut ratatui::Frame<'_>, panel: &SynthPanel) {
                 shown(editor.envelope_value(|i| patch.envelops[i].sustain_level))
             ),
             format!(
-                "└─ Release    : {} ms",
+                "├─ Release    : {} ms",
                 shown(editor.envelope_value(|i| patch.envelops[i].release_time))
+            ),
+            format!(
+                "└─ Reverse    : {}",
+                match editor.reversed_envelope() {
+                    (_, true) => "mixed",
+                    (enabled, false) => on_off(enabled),
+                }
             ),
         ],
         Menu::Live => Vec::new(),
@@ -503,13 +549,14 @@ pub(crate) fn draw_panel(frame: &mut ratatui::Frame<'_>, panel: &SynthPanel) {
         let sustain_duration = (attack + decay + release).max(100.0);
         let sustain_end = attack + decay + sustain_duration;
         let release_end = sustain_end + release;
-        let envelope_points = vec![
-            (0.0, 0.0),
-            (attack, 1.0),
-            (attack + decay, sustain),
-            (sustain_end, sustain),
-            (release_end, 0.0),
-        ];
+        let envelope_points = envelope_points(
+            attack,
+            decay,
+            sustain,
+            sustain_end,
+            release_end,
+            editor.reversed_envelope().0,
+        );
         let envelope_chart = Chart::new(vec![
             Dataset::default()
                 .name("Amplitude")
@@ -519,7 +566,7 @@ pub(crate) fn draw_panel(frame: &mut ratatui::Frame<'_>, panel: &SynthPanel) {
         ])
         .block(
             Block::default()
-                .title(" ADSR ENVELOPE — FIRST VOICE IF MIXED ")
+                .title(" ADSR ENVELOPE — IDEAL, FIRST VOICE IF MIXED ")
                 .borders(Borders::ALL),
         )
         .x_axis(
@@ -693,6 +740,43 @@ mod tests {
         assert!(screen.contains("Voice waveform"));
         assert!(screen.contains("unavailable"));
         render(&panel, 40, 18);
+    }
+
+    #[test]
+    fn reverse_row_shows_mixed_and_graph_uses_inverted_shape() {
+        let mut patch = test_support::patch();
+        patch.synth_config.mode = SynthMode::QuadPoly;
+        patch.routering_config.voices_to_envelop = [0, 1, 0, 1, 0, 1, 0, 1];
+        patch.reversed_envelopes = 1;
+        let mut panel = test_support::panel(patch);
+        panel.menu = Menu::Envelope;
+        let screen = render(&panel, 140, 50);
+        assert!(screen.contains("Reverse"));
+        assert!(screen.contains("mixed"));
+
+        let normal = envelope_points(10.0, 20.0, 0.25, 60.0, 100.0, false);
+        let reverse = envelope_points(10.0, 20.0, 0.25, 60.0, 100.0, true);
+        assert_eq!(normal[1], (10.0, 1.0));
+        assert_eq!(reverse[2], (10.0, 0.0));
+        assert_eq!(reverse[3], (30.0, 0.75));
+        assert_eq!(reverse[5], (100.0, 1.0));
+        assert_eq!(reverse[6], (100.0, 0.0));
+    }
+
+    #[test]
+    fn bitcrunch_settings_are_visible_when_scrolling_effects() {
+        let mut patch = test_support::patch();
+        patch.bitcrunch_config.enabled = true;
+        patch.bitcrunch_config.quantize_step = 512;
+        patch.bitcrunch_config.sample_hold_interval = 7;
+        let mut panel = test_support::panel(patch);
+        panel.menu = Menu::Effects;
+        panel.selected = 20;
+        let screen = render(&panel, 140, 35);
+        assert!(screen.contains("Bitcrunch"));
+        assert!(screen.contains("Quantize step"));
+        assert!(screen.contains("512"));
+        assert!(screen.contains("7 samples"));
     }
 
     #[test]

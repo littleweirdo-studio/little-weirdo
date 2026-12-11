@@ -83,6 +83,10 @@ impl Editor {
         (first, mixed)
     }
 
+    pub(crate) fn reversed_envelope(&self) -> (bool, bool) {
+        self.envelope_value(|index| self.patch.reversed_envelopes & (1 << index) != 0)
+    }
+
     pub(crate) fn envelope_value<T: Copy + PartialEq>(
         &self,
         get: impl Fn(usize) -> T,

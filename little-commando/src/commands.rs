@@ -60,7 +60,14 @@ pub(crate) fn process_command(
                 EffectToggle::Flanger => control.toggle_flanger(),
                 EffectToggle::Filter => control.toggle_filter(),
                 EffectToggle::Distortion => control.toggle_overdrive(),
+                EffectToggle::Bitcrunch => control.toggle_bitcrunch(),
             }
+        }
+        AudioCommand::SetBitcrunchQuantize(value) => {
+            synth.control().set_bitcrunch_quantize_step(value);
+        }
+        AudioCommand::SetBitcrunchHold(value) => {
+            synth.control().set_bitcrunch_sample_hold_interval(value);
         }
         AudioCommand::AdjustMainVolume(value) => {
             let mut control = synth.control();
@@ -123,6 +130,10 @@ fn process_edit(synth: &mut synth::Synth, command: EditCommand) -> bool {
             control.change_voices_volume(group, value);
             true
         }
+        EditCommand::ReverseEnvelope(group, reversed) => {
+            control.set_group_envelopes_reversed(group, reversed);
+            true
+        }
         EditCommand::SetEnvelope(group, parameter, value) => {
             let (attack, decay, sustain, release) = match parameter {
                 EnvelopeParameter::Attack => (Some(value), None, None, None),
@@ -182,6 +193,40 @@ mod tests {
         process_command(synth, AudioCommand::Edit(command))
             .unwrap()
             .accepted
+    }
+
+    #[test]
+    fn bitcrunch_menu_edits_the_synth_and_saved_patch() {
+        let mut initial = patch();
+        initial.bitcrunch_config.enabled = false;
+        initial.bitcrunch_config.quantize_step = 256;
+        initial.bitcrunch_config.sample_hold_interval = 4;
+        let mut panel = crate::test_support::panel(initial.clone());
+        panel.menu = crate::Menu::Effects;
+        let mut synth = synth(vec![initial]);
+        let (audio_tx, audio_rx) = std::sync::mpsc::channel();
+        let (device_tx, _device_rx) = std::sync::mpsc::channel();
+
+        for row in 18..=20 {
+            panel.selected = row;
+            crate::input::adjust_selected(&mut panel, &audio_tx, &device_tx, true).unwrap();
+            process_command(&mut synth, audio_rx.try_recv().unwrap());
+        }
+        assert_eq!(synth.control().bitcrunch_settings(), (true, 512, 5));
+        let saved = synth.control().get_current_patch();
+        let json = serde_json::to_string(&saved).unwrap();
+        let restored: Patch = serde_json::from_str(&json).unwrap();
+        let mut buffer = [0; 2048];
+        let bytes = postcard::to_slice(&restored, &mut buffer).unwrap();
+        let restored: Patch = postcard::from_bytes(bytes).unwrap();
+        assert!(synth.control().replace_stored_patch(0, restored));
+        synth.load_patch(0).unwrap();
+        assert_eq!(synth.control().bitcrunch_settings(), (true, 512, 5));
+
+        panel.selected = 18;
+        crate::input::adjust_selected(&mut panel, &audio_tx, &device_tx, false).unwrap();
+        process_command(&mut synth, audio_rx.try_recv().unwrap());
+        assert_eq!(synth.control().bitcrunch_settings(), (false, 512, 5));
     }
 
     #[test]
@@ -250,6 +295,75 @@ mod tests {
                     saved.mixer_config.gain_voices[i]
                 );
             }
+        }
+    }
+
+    #[test]
+    fn reversed_envelopes_follow_layer_groups_and_survive_patch_roundtrips() {
+        let mut initial = patch();
+        initial.synth_config.mode = SynthMode::QuadPoly;
+        initial.reversed_envelopes = 0;
+        let mut synth = synth(vec![initial]);
+        assert!(edit(
+            &mut synth,
+            EditCommand::ReverseEnvelope(VoiceGroup::First, true)
+        ));
+        let saved = synth.control().get_current_patch();
+        assert_eq!(saved.reversed_envelopes, 0b0101_0101);
+        let json = serde_json::to_string(&saved).unwrap();
+        let restored: Patch = serde_json::from_str(&json).unwrap();
+        let mut buffer = [0; 2048];
+        let bytes = postcard::to_slice(&restored, &mut buffer).unwrap();
+        let restored: Patch = postcard::from_bytes(bytes).unwrap();
+        assert!(synth.control().replace_stored_patch(0, restored));
+        synth.load_patch(0).unwrap();
+        assert_eq!(
+            synth.control().get_current_patch().reversed_envelopes,
+            0b0101_0101
+        );
+        assert!(edit(
+            &mut synth,
+            EditCommand::ReverseEnvelope(VoiceGroup::All, true)
+        ));
+        assert!(edit(
+            &mut synth,
+            EditCommand::ReverseEnvelope(VoiceGroup::Second, false)
+        ));
+        assert_eq!(
+            synth.control().get_current_patch().reversed_envelopes,
+            0b0101_0101
+        );
+    }
+
+    #[test]
+    fn reverse_control_is_available_for_fm_and_sample_patches() {
+        let mut sample = patch();
+        sample.source = SoundSource::Samples(SampleVoiceConfig {
+            sample_id: 0,
+            is_drums: false,
+            loop_start: 0,
+            loop_end: 0,
+            one_shot: true,
+            base_key: 60,
+        });
+        let mut fm = patch();
+        fm.fm_config.enabled = true;
+        let mut synth = synth(vec![fm, sample]);
+        for index in 0..=1 {
+            assert!(edit(&mut synth, EditCommand::LoadPatch(index)));
+            assert!(edit(
+                &mut synth,
+                EditCommand::ReverseEnvelope(VoiceGroup::All, true)
+            ));
+            assert_eq!(
+                synth.control().get_current_patch().reversed_envelopes,
+                u8::MAX
+            );
+            assert!(edit(
+                &mut synth,
+                EditCommand::ReverseEnvelope(VoiceGroup::All, false)
+            ));
+            assert_eq!(synth.control().get_current_patch().reversed_envelopes, 0);
         }
     }
 

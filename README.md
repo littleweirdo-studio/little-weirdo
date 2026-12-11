@@ -50,13 +50,17 @@ Mono has eight layers per note, Bi has four, Quad has two, and Octo has one.
 Choose **All** to edit every layer together. Voice gain is in **ADD/SUB VOICE**;
 the same layer selector is also available in **ENVELOPE**. The selection is
 shared between both screens. `mixed` means the selected voices have different
-values. Editing a mixed value sets it for the entire selection. The envelope
-chart previews the first voice when values differ. Changing the mode stops
+values. Editing a mixed value sets it for the entire selection. The **Reverse**
+toggle inverts the selected envelopes while keeping idle voices silent. The
+envelope chart previews the first voice when values differ and shows the ideal
+shape; the synth smooths reverse-envelope note edges. Changing the mode stops
 active notes.
 
 FM fixes the mode to Quad and uses its own waveform controls. Sample-based
 patches, including SoundFont-derived patches, disable oscillator-only controls;
 their mode, envelopes and gain remain editable. Press `s` to save a patch.
+In **EFFECTS**, Bitcrunch has an enable switch, a quantization step (doubled or
+halved with the arrow keys) and a sample-hold interval in samples.
 
 ![](terminal_example.png)
 

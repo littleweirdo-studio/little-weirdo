@@ -41,6 +41,7 @@ pub(crate) fn panel(patch: Patch) -> SynthPanel {
         distortion_enabled: patch.overdrive_config.enabled,
         distortion_kind: 0,
         distortion_threshold: patch.overdrive_config.threshold,
+        bitcrunch: patch.bitcrunch_config,
         editor: Editor::new(patch.clone()),
         edit_pending: false,
         keyboard_octave_shift: 0,
