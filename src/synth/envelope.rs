@@ -89,8 +89,51 @@ fn level_percentage(level: u32) -> u32 {
     (level as u64 * 100 / LEVEL_SCALE as u64) as u32
 }
 
+/// Exact Q16 phase progress generated without division in the audio path.
+///
+/// `value` equals `floor(sample * LEVEL_SCALE / ticks)` for every sample. The
+/// step and remainder are computed once when a phase starts.
+#[derive(Clone, Copy, Default)]
+struct PhaseProgress {
+    step: u32,
+    remainder: u32,
+    carry: u32,
+    value: u32,
+}
+
+impl PhaseProgress {
+    /// Prepares the progress ramp for a phase lasting `ticks` samples.
+    fn rebuild(&mut self, ticks: u32) {
+        if ticks == 0 {
+            *self = Self::default();
+            return;
+        }
+        self.step = LEVEL_SCALE / ticks;
+        self.remainder = LEVEL_SCALE % ticks;
+        self.carry = 0;
+        self.value = 0;
+    }
+
+    /// Advances the Q16 progress by one sample.
+    ///
+    /// The carry and value stay below `2 * ticks` and `2 * LEVEL_SCALE`
+    /// respectively, so the additions cannot overflow `u32`.
+    #[inline]
+    fn advance(&mut self, ticks: u32) {
+        if ticks == 0 {
+            return;
+        }
+        self.value += self.step;
+        self.carry += self.remainder;
+        if self.carry >= ticks {
+            self.carry -= ticks;
+            self.value += 1;
+        }
+    }
+}
+
 /// Represents the different states an envelope can be in
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum EnvelopeState {
     /// No active signal, idle state
     Idle,
@@ -151,6 +194,8 @@ pub struct EnvelopeGenerator {
     retrigger_level: u32,
     decay_start_level: u32,
     phase_rebased: bool,
+    /// Precomputed Q16 progress for the current timed phase.
+    progress: PhaseProgress,
 }
 
 impl Clockable for EnvelopeGenerator {
@@ -235,6 +280,13 @@ impl EnvelopeGenerator {
             EnvelopeState::Idle => {}
         }
         self.cumulative_time_tick = self.cumulative_time_tick.saturating_add(1);
+        if matches!(
+            self.state,
+            EnvelopeState::Attack | EnvelopeState::Decay | EnvelopeState::Release
+        ) {
+            self.progress
+                .advance(self.cumulative_time_ticks_for_one_phase);
+        }
 
         self.current_output_level = output.min(LEVEL_SCALE);
         let target = if self.reversed && self.state != EnvelopeState::Idle {
@@ -246,9 +298,7 @@ impl EnvelopeGenerator {
     }
 
     fn shaped_progress(&self) -> u32 {
-        let progress = (u64::from(self.cumulative_time_tick) * u64::from(LEVEL_SCALE)
-            / u64::from(self.cumulative_time_ticks_for_one_phase)) as u32;
-        self.curve.shape_q16(progress)
+        self.curve.shape_q16(self.progress.value)
     }
 
     /// Returns the selected shape for the timed envelope phases.
@@ -283,6 +333,13 @@ impl EnvelopeGenerator {
             }
         }
         self.curve = curve;
+        if matches!(
+            self.state,
+            EnvelopeState::Attack | EnvelopeState::Decay | EnvelopeState::Release
+        ) {
+            self.progress
+                .rebuild(self.cumulative_time_ticks_for_one_phase);
+        }
     }
 
     fn ramp_output(&mut self, target: u32) -> u32 {
@@ -324,6 +381,7 @@ impl EnvelopeGenerator {
             retrigger_level: 0,
             decay_start_level: LEVEL_SCALE,
             phase_rebased: false,
+            progress: PhaseProgress::default(),
         }
     }
 
@@ -342,6 +400,8 @@ impl EnvelopeGenerator {
             self.cumulative_time_tick = 0;
             self.cumulative_time_ticks_for_one_phase =
                 self.duration_in_ticks(self.configuration.release_time as u32);
+            self.progress
+                .rebuild(self.cumulative_time_ticks_for_one_phase);
         }
     }
 
@@ -368,6 +428,7 @@ impl EnvelopeGenerator {
         self.retrigger_level = 0;
         self.decay_start_level = LEVEL_SCALE;
         self.phase_rebased = false;
+        self.progress = PhaseProgress::default();
     }
 
     /// Closes the gate signal, initiating release phase if configured
@@ -383,8 +444,11 @@ impl EnvelopeGenerator {
             self.release_level = self.current_output_level;
             self.cumulative_time_ticks_for_one_phase =
                 self.duration_in_ticks(self.configuration.release_time as u32);
+            self.progress
+                .rebuild(self.cumulative_time_ticks_for_one_phase);
         } else {
             self.state = EnvelopeState::Idle;
+            self.progress = PhaseProgress::default();
             if self.reversed {
                 self.current_output_level = 0;
             }
@@ -398,6 +462,8 @@ impl EnvelopeGenerator {
         self.transistion_state(EnvelopeState::Decay);
         self.cumulative_time_ticks_for_one_phase =
             self.duration_in_ticks(self.configuration.decay_time as u32);
+        self.progress
+            .rebuild(self.cumulative_time_ticks_for_one_phase);
     }
 
     /// Opens the gate signal, initiating attack phase
@@ -420,15 +486,150 @@ impl EnvelopeGenerator {
         } else {
             adjusted_attack_ticks.max(1)
         };
+        self.progress
+            .rebuild(self.cumulative_time_ticks_for_one_phase);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        EnvelopConfiguration, EnvelopeCurve, EnvelopeGenerator, EnvelopeState, LEVEL_SCALE,
+        interpolate_level, EnvelopConfiguration, EnvelopeCurve, EnvelopeGenerator, EnvelopeState,
+        PhaseProgress, LEVEL_SCALE,
     };
     use crate::synth::Clockable;
+
+    fn assert_progress_matches_tick(envelope: &EnvelopeGenerator) {
+        if !matches!(
+            envelope.state,
+            EnvelopeState::Attack | EnvelopeState::Decay | EnvelopeState::Release
+        ) || envelope.cumulative_time_ticks_for_one_phase == 0
+        {
+            return;
+        }
+        let expected = (u64::from(envelope.cumulative_time_tick) * u64::from(LEVEL_SCALE)
+            / u64::from(envelope.cumulative_time_ticks_for_one_phase))
+            as u32;
+        assert_eq!(
+            envelope.progress.value,
+            expected,
+            "tick={}, ticks={}, state={:?}",
+            envelope.cumulative_time_tick,
+            envelope.cumulative_time_ticks_for_one_phase,
+            envelope.state
+        );
+    }
+
+    #[test]
+    fn phase_progress_matches_exact_q16_division() {
+        for ticks in [
+            1, 2, 3, 7, 255, 256, 257, 1_000, 65_535, 65_536, 65_537, 1_000_003,
+        ] {
+            let mut progress = PhaseProgress::default();
+            progress.rebuild(ticks);
+            for sample in 0..=ticks {
+                let expected =
+                    (u64::from(sample) * u64::from(LEVEL_SCALE) / u64::from(ticks)) as u32;
+                assert_eq!(progress.value, expected, "ticks={ticks}, sample={sample}");
+                progress.advance(ticks);
+            }
+        }
+    }
+
+    #[test]
+    fn phase_progress_handles_zero_and_maximum_ticks() {
+        let mut progress = PhaseProgress::default();
+        progress.rebuild(0);
+        progress.advance(0);
+        assert_eq!(progress.value, 0);
+
+        let ticks = 4_294_836;
+        progress.rebuild(ticks);
+        for _ in 0..ticks {
+            progress.advance(ticks);
+        }
+        assert_eq!(progress.value, LEVEL_SCALE);
+    }
+
+    #[test]
+    fn progress_tracks_the_active_phase_across_transitions() {
+        let curves = [EnvelopeCurve::Linear, EnvelopeCurve::Logarithmic];
+        for start_curve in curves {
+            for (attack, decay, sustain, release) in [
+                (1_u16, 1_u16, 50_i16, 1_u16),
+                (100, 20, 25, 80),
+                (5_000, 10, 100, 5_000),
+            ] {
+                let mut envelope = EnvelopeGenerator::new(
+                    EnvelopConfiguration {
+                        attack_time: attack,
+                        decay_time: decay,
+                        sustain_level: sustain,
+                        release_time: release,
+                    },
+                    1_000,
+                );
+                envelope.set_curve(start_curve);
+                envelope.open_gate();
+                for sample in 0..2_000 {
+                    assert_progress_matches_tick(&envelope);
+                    if sample == 300 {
+                        envelope.set_curve(match start_curve {
+                            EnvelopeCurve::Linear => EnvelopeCurve::Logarithmic,
+                            EnvelopeCurve::Logarithmic => EnvelopeCurve::Linear,
+                        });
+                    }
+                    if sample == 700 {
+                        envelope.open_gate();
+                    }
+                    if sample == 1_200 {
+                        envelope.close_gate();
+                    }
+                    envelope.clock_fixed();
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn logarithmic_levels_match_the_division_reference() {
+        let config = EnvelopConfiguration {
+            attack_time: 100,
+            decay_time: 80,
+            sustain_level: 25,
+            release_time: 120,
+        };
+        let mut envelope = EnvelopeGenerator::new(config, 1_000);
+        envelope.set_curve(EnvelopeCurve::Logarithmic);
+        envelope.open_gate();
+
+        let curve = EnvelopeCurve::Logarithmic;
+        let shape = |sample: u32, ticks: u32| {
+            let progress = (u64::from(sample) * u64::from(LEVEL_SCALE) / u64::from(ticks)) as u32;
+            curve.shape_q16(progress)
+        };
+
+        for sample in 0..100 {
+            let expected = interpolate_level(0, LEVEL_SCALE, shape(sample, 100));
+            assert_eq!(envelope.clock_fixed(), expected, "attack sample {sample}");
+        }
+        assert_eq!(envelope.clock_fixed(), LEVEL_SCALE);
+
+        let sustain = 25 * LEVEL_SCALE / 100;
+        for sample in 1..80 {
+            let expected = interpolate_level(LEVEL_SCALE, sustain, shape(sample, 80));
+            assert_eq!(envelope.clock_fixed(), expected, "decay sample {sample}");
+        }
+        assert_eq!(envelope.clock_fixed(), sustain);
+        assert_eq!(envelope.clock_fixed(), sustain);
+
+        envelope.close_gate();
+        for sample in 0..120 {
+            let expected = interpolate_level(sustain, 0, shape(sample, 120));
+            assert_eq!(envelope.clock_fixed(), expected, "release sample {sample}");
+        }
+        assert_eq!(envelope.clock_fixed(), 0);
+    }
 
     #[test]
     fn logarithmic_curve_has_expected_endpoints_and_is_monotonic() {

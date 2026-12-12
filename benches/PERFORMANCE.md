@@ -13,6 +13,35 @@ Oscillators/LFO/Env + Mixing = 89% per sample
  Full effects = +/- 11% per sample
  Filter = +/- 4,88 % per sample
 
+## Envelope progress ramp
+
+The logarithmic envelope phases no longer divide by the phase length on every
+sample. A Q16 Bresenham progress ramp is prepared when a phase starts and then
+advanced with one add and a rarely-taken carry branch per sample. The linear
+phases keep their existing formulas.
+
+The eight-voice benchmark resets all envelopes and clocks 256 samples inside
+the measured phase, so it does not settle into sustain:
+
+```sh
+cargo bench --bench synth_benchmark -- --sample-size 20 --warm-up-time 0.5 --measurement-time 1 "8 envelopes"
+```
+
+Example host result (macOS arm64, Rust 1.100, optimized build; 2,048 envelope
+ticks per iteration):
+
+| Benchmark | Time per iteration | Time per envelope tick |
+| --- | ---: | ---: |
+| 8 envelopes attack, linear | 32.2 µs | 15.7 ns |
+| 8 envelopes attack, logarithmic | 18.2 µs | 8.9 ns |
+| 8 envelopes release, linear | 36.5 µs | 17.8 ns |
+| 8 envelopes release, logarithmic | 19.4 µs | 9.5 ns |
+
+The logarithmic path is faster than the linear path on this host because the
+linear path still uses the original per-sample division. These are host
+throughput measurements including the public percentage conversion. Measure on
+the target to compare against the 22.7 µs budget of one 44.1 kHz sample.
+
 ## Filter coefficient experiments
 
 The experiments in `filter_coefficient_benchmark.rs` compare the existing Q16

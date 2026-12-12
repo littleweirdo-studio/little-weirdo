@@ -92,6 +92,70 @@ pub fn criterion_benchmark(c: &mut Criterion) {
             b.iter(|| std::hint::black_box(synth.clock_and_output()))
         });
     }
+
+    // Worst-case envelope load: all eight voices in a timed phase at once.
+    // The envelopes are reset before every batch so the samples stay inside
+    // the requested phase instead of settling into sustain.
+    const BATCH_SAMPLES: usize = 256;
+    let attack_config = EnvelopConfiguration {
+        attack_time: 60_000,
+        decay_time: 0,
+        sustain_level: 100,
+        release_time: 0,
+    };
+    let release_config = EnvelopConfiguration {
+        attack_time: 0,
+        decay_time: 0,
+        sustain_level: 100,
+        release_time: 60_000,
+    };
+    for (name, curve) in [
+        ("Linear", EnvelopeCurve::Linear),
+        ("Logarithmic", EnvelopeCurve::Logarithmic),
+    ] {
+        let mut attack_envelopes = [EnvelopeGenerator::new(attack_config, SAMPLE_RATE); 8];
+        for envelope in &mut attack_envelopes {
+            envelope.set_curve(curve);
+        }
+        c.bench_function(&format!("8 envelopes attack {name}"), |b| {
+            b.iter(|| {
+                let mut level = 0_i32;
+                for envelope in &mut attack_envelopes {
+                    envelope.reset();
+                    envelope.open_gate();
+                }
+                for _ in 0..BATCH_SAMPLES {
+                    for envelope in &mut attack_envelopes {
+                        level += i32::from(envelope.clock(None));
+                    }
+                }
+                std::hint::black_box(level)
+            })
+        });
+
+        let mut release_envelopes = [EnvelopeGenerator::new(release_config, SAMPLE_RATE); 8];
+        for envelope in &mut release_envelopes {
+            envelope.set_curve(curve);
+        }
+        c.bench_function(&format!("8 envelopes release {name}"), |b| {
+            b.iter(|| {
+                let mut level = 0_i32;
+                for envelope in &mut release_envelopes {
+                    envelope.reset();
+                    envelope.open_gate();
+                    envelope.clock(None);
+                    envelope.clock(None);
+                    envelope.close_gate();
+                }
+                for _ in 0..BATCH_SAMPLES {
+                    for envelope in &mut release_envelopes {
+                        level += i32::from(envelope.clock(None));
+                    }
+                }
+                std::hint::black_box(level)
+            })
+        });
+    }
 }
 
 criterion_group!(benches, criterion_benchmark);
