@@ -1,0 +1,143 @@
+name: Release Little Commando
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6.1.0
+      - name: Check release version
+        id: version
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import tomllib
+
+          with open('little-commando/Cargo.toml', 'rb') as manifest:
+              version = tomllib.load(manifest)['package']['version']
+          if os.environ['EVENT_NAME'] == 'push' and os.environ['REF_NAME'] != f'v{version}':
+              raise SystemExit(f"Tag must match little-commando version: expected v{version}")
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
+              output.write(f'version={version}\n')
+          PY
+
+  build:
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-24.04
+          - target: aarch64-unknown-linux-gnu
+            runner: ubuntu-24.04-arm
+          - target: x86_64-apple-darwin
+            runner: macos-15-intel
+          - target: aarch64-apple-darwin
+            runner: macos-15
+          - target: x86_64-pc-windows-msvc
+            runner: windows-2022
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v6.1.0
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libudev-dev libusb-1.0-0-dev
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Test
+        run: cargo test --locked -p little-commando --target ${{ matrix.target }}
+      - name: Build release executable
+        run: cargo build --locked --release -p little-commando --target ${{ matrix.target }}
+      - name: Package executable and licenses
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $name = "little-commando-v$env:VERSION-$env:TARGET"
+          $stage = Join-Path 'dist' $name
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          $binary = if ($env:RUNNER_OS -eq 'Windows') { 'little-commando.exe' } else { 'little-commando' }
+          Copy-Item "target/$env:TARGET/release/$binary" $stage
+          Copy-Item little-commando/README.md, little-commando/LICENSE-MIT, little-commando/LICENSE-GPL-2.0.txt, little-commando/THIRD_PARTY_NOTICES.md $stage
+          if ($env:RUNNER_OS -eq 'Windows') {
+            $archive = "dist/$name.zip"
+            Compress-Archive -Path $stage -DestinationPath $archive
+            $zip = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path $archive).Path)
+            try { $entries = @($zip.Entries | ForEach-Object { $_.FullName }) }
+            finally { $zip.Dispose() }
+          } else {
+            $archive = "dist/$name.tar.gz"
+            tar -czf $archive -C dist $name
+            if ($LASTEXITCODE -ne 0) { throw 'Failed to create archive' }
+            $entries = @(tar -tzf $archive)
+            if ($LASTEXITCODE -ne 0) { throw 'Failed to inspect archive' }
+          }
+          foreach ($file in @($binary, 'README.md', 'LICENSE-MIT', 'LICENSE-GPL-2.0.txt', 'THIRD_PARTY_NOTICES.md')) {
+            if ($entries -notcontains "$name/$file") { throw "Archive is missing $file" }
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: little-commando-${{ matrix.target }}
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+          if-no-files-found: error
+
+  publish:
+    if: github.event_name == 'push'
+    needs: [prepare, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Create checksums
+        working-directory: dist
+        run: |
+          shopt -s nullglob
+          files=(little-commando-*.tar.gz little-commando-*.zip)
+          if [ "${#files[@]}" -ne 5 ]; then
+            echo "Expected five release archives, found ${#files[@]}" >&2
+            exit 1
+          fi
+          sha256sum "${files[@]}" > SHA256SUMS.txt
+          sha256sum --check SHA256SUMS.txt
+      - name: Create and publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          prerelease=()
+          if [[ "$VERSION" == *-* ]]; then prerelease+=(--prerelease); fi
+          gh release create "$TAG" --verify-tag --draft --title "Little Commando $TAG" \
+            --notes "Little Commando executables. Exact release source: https://github.com/$GH_REPO/archive/refs/tags/$TAG.tar.gz" \
+            "${prerelease[@]}"
+          gh release upload "$TAG" dist/*.tar.gz dist/*.zip dist/SHA256SUMS.txt
+          gh release edit "$TAG" --draft=false

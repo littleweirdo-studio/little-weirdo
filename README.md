@@ -80,7 +80,9 @@ complete runnable version is in
 ## Little Commando
 
 [Little Commando](https://github.com/littleweirdo-studio/little-weirdo/blob/main/little-commando/README.md)
-is a terminal synthesizer and MIDI monitor for playing and editing patches.
+is a terminal synthesizer and MIDI monitor for playing and editing patches. Download a
+prebuilt executable from [GitHub Releases](https://github.com/littleweirdo-studio/little-weirdo/releases)
+or install it with Cargo:
 
 ```bash
 cargo install little-commando
