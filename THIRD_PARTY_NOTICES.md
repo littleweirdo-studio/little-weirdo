@@ -29,7 +29,7 @@ The bundled AKWF waveforms are dedicated to the public domain under CC0 1.0.
 
 - Files: `examples/soundbank/wavetable/samples/original/*.wav` and converted
   files in `examples/soundbank/wavetable/samples/src/`.
-- The original WAV files retain the names supplied by their source pack:
+- The original WAV files are named:
   `00_Kick 90s 1`, `01_Hihat Open Good`, `02_Hihat Closed 808 2`,
   `03_Snare 808 Slam`, `04_FX Dark Swell`, `05_Triangle SP 1`,
   `06_Bongo Basic`, `07_Clap 707`, `08_Clave Bam Vin`, `09_Crash 707`,
