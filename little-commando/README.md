@@ -1,6 +1,6 @@
 # Little Commando
 
-Terminal synthesizer and MIDI monitor for [Little Weirdo](https://github.com/hi-squeaky-things/little-weirdo).
+Terminal synthesizer and MIDI monitor for [Little Weirdo](https://github.com/littleweirdo-studio/little-weirdo).
 The bundled waveforms, samples and patches are embedded in the binary.
 
 ## Install and run
@@ -15,7 +15,7 @@ From a repository checkout, run `cargo run -p little-commando`.
 The app needs an audio output device. MIDI input is optional; use the **DEVICES** tab
 to choose audio and MIDI devices.
 
-![Little Commando terminal UI](https://raw.githubusercontent.com/hi-squeaky-things/little-weirdo/main/terminal_example.png)
+![Little Commando terminal UI](https://raw.githubusercontent.com/littleweirdo-studio/little-weirdo/main/terminal_example.png)
 
 ## Controls
 
@@ -54,5 +54,5 @@ the status bar.
 
 The application code is MIT licensed. Bundled SoundFont-derived samples and patches are
 GPLv2; other bundled audio samples retain their source-pack terms. See
-[THIRD_PARTY_NOTICES.md](https://github.com/hi-squeaky-things/little-weirdo/blob/main/little-commando/THIRD_PARTY_NOTICES.md)
+[THIRD_PARTY_NOTICES.md](https://github.com/littleweirdo-studio/little-weirdo/blob/main/little-commando/THIRD_PARTY_NOTICES.md)
 for details.

@@ -6,7 +6,7 @@ rust-version = "1.88"
 authors = ["Daniël⚡ <daniel@hi-squeaky-things.nl>"]
 description = "A no_std wavetable and sample synthesizer library for embedded devices."
 license = "MIT"
-repository = "https://github.com/hi-squeaky-things/little-weirdo"
+repository = "https://github.com/littleweirdo-studio/little-weirdo"
 keywords = ["no-std", "synthesizer", "wavetable"]
 categories = ["embedded"]
 

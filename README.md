@@ -3,10 +3,10 @@
  ⠧⠤⠇⠸ ⠸ ⠧⠤⠧⠤ ⠟⠻⠧⠤⠇⠇⠱⠧⠜⠣⠜
 ```
 
-[![CI](https://img.shields.io/github/actions/workflow/status/hi-squeaky-things/little-weirdo/rust.yml?branch=main)](https://github.com/hi-squeaky-things/little-weirdo/actions/workflows/rust.yml)
+[![CI](https://img.shields.io/github/actions/workflow/status/littleweirdo-studio/little-weirdo/rust.yml?branch=main)](https://github.com/littleweirdo-studio/little-weirdo/actions/workflows/rust.yml)
 [![crates.io](https://img.shields.io/crates/v/little_weirdo)](https://crates.io/crates/little_weirdo)
 [![docs.rs](https://img.shields.io/docsrs/little_weirdo)](https://docs.rs/little_weirdo)
-[![License](https://img.shields.io/github/license/hi-squeaky-things/little-weirdo)](https://github.com/hi-squeaky-things/little-weirdo/blob/main/LICENSE)
+[![License](https://img.shields.io/github/license/littleweirdo-studio/little-weirdo)](https://github.com/littleweirdo-studio/little-weirdo/blob/main/LICENSE)
 
 A `no_std` wavetable and sample synthesizer library for embedded devices.
 
@@ -74,12 +74,12 @@ fn main() {
 
 The snippet uses the example soundbank and needs `serde_json` in your project. A
 complete runnable version is in
-[examples/little_weirdo_example.rs](https://github.com/hi-squeaky-things/little-weirdo/blob/main/examples/little_weirdo_example.rs):
+[examples/little_weirdo_example.rs](https://github.com/littleweirdo-studio/little-weirdo/blob/main/examples/little_weirdo_example.rs):
 `cargo run --example little_weirdo_example`.
 
 ## Little Commando
 
-[Little Commando](https://github.com/hi-squeaky-things/little-weirdo/blob/main/little-commando/README.md)
+[Little Commando](https://github.com/littleweirdo-studio/little-weirdo/blob/main/little-commando/README.md)
 is a terminal synthesizer and MIDI monitor for playing and editing patches.
 
 ```bash
@@ -89,14 +89,14 @@ little-commando
 
 From a repository checkout, use `cargo run -p little-commando` instead.
 
-![Little Commando terminal UI](https://raw.githubusercontent.com/hi-squeaky-things/little-weirdo/main/terminal_example.png)
+![Little Commando terminal UI](https://raw.githubusercontent.com/littleweirdo-studio/little-weirdo/main/terminal_example.png)
 
 ## Examples
 
-- [little_weirdo_example.rs](https://github.com/hi-squeaky-things/little-weirdo/blob/main/examples/little_weirdo_example.rs) — load waveforms and a patch, then render audio.
-- [little_weirdo_patch_tester.rs](https://github.com/hi-squeaky-things/little-weirdo/blob/main/examples/little_weirdo_patch_tester.rs) — render bundled patches to WAV files and check for clipping.
-- [little_weirdo_json_to_postcard.rs](https://github.com/hi-squeaky-things/little-weirdo/blob/main/examples/little_weirdo_json_to_postcard.rs) — convert JSON patches to Postcard.
-- [little_weirdo_generate_soundbanks.rs](https://github.com/hi-squeaky-things/little-weirdo/blob/main/examples/little_weirdo_generate_soundbanks.rs) — convert WAV waveforms and samples to raw soundbank files.
+- [little_weirdo_example.rs](https://github.com/littleweirdo-studio/little-weirdo/blob/main/examples/little_weirdo_example.rs) — load waveforms and a patch, then render audio.
+- [little_weirdo_patch_tester.rs](https://github.com/littleweirdo-studio/little-weirdo/blob/main/examples/little_weirdo_patch_tester.rs) — render bundled patches to WAV files and check for clipping.
+- [little_weirdo_json_to_postcard.rs](https://github.com/littleweirdo-studio/little-weirdo/blob/main/examples/little_weirdo_json_to_postcard.rs) — convert JSON patches to Postcard.
+- [little_weirdo_generate_soundbanks.rs](https://github.com/littleweirdo-studio/little-weirdo/blob/main/examples/little_weirdo_generate_soundbanks.rs) — convert WAV waveforms and samples to raw soundbank files.
 
 ## Patches
 
@@ -105,20 +105,20 @@ for development and Postcard for embedded targets. Load patches from current or 
 formats with `Patch::from_postcard`; direct `postcard::from_bytes::<Patch>` is only safe
 for patches written by the same format version.
 
-- [Patch format](https://github.com/hi-squeaky-things/little-weirdo/blob/main/docs/patch.adoc)
-- [Example patches](https://github.com/hi-squeaky-things/little-weirdo/blob/main/examples/soundbank/synth/patches/original)
-- [Patch schema](https://github.com/hi-squeaky-things/little-weirdo/blob/main/examples/soundbank/synth/patches/original/schema/lw_patch.json)
+- [Patch format](https://github.com/littleweirdo-studio/little-weirdo/blob/main/docs/patch.adoc)
+- [Example patches](https://github.com/littleweirdo-studio/little-weirdo/blob/main/examples/soundbank/synth/patches/original)
+- [Patch schema](https://github.com/littleweirdo-studio/little-weirdo/blob/main/examples/soundbank/synth/patches/original/schema/lw_patch.json)
 
 ## Performance
 
 Embedded measurements are available in
 [Little Weirdo ESP32](https://github.com/hi-squeaky-things/little-weirdo-esp32). Host
 benchmarks and filter coefficient cache notes are in
-[benches/PERFORMANCE.md](https://github.com/hi-squeaky-things/little-weirdo/blob/main/benches/PERFORMANCE.md).
+[benches/PERFORMANCE.md](https://github.com/littleweirdo-studio/little-weirdo/blob/main/benches/PERFORMANCE.md).
 
 ## License
 
 Library code is licensed under the [MIT License](LICENSE). Bundled example audio assets
 have separate terms; see
-[THIRD_PARTY_NOTICES.md](https://github.com/hi-squeaky-things/little-weirdo/blob/main/THIRD_PARTY_NOTICES.md)
-and the [Little Commando notices](https://github.com/hi-squeaky-things/little-weirdo/blob/main/little-commando/THIRD_PARTY_NOTICES.md).
+[THIRD_PARTY_NOTICES.md](https://github.com/littleweirdo-studio/little-weirdo/blob/main/THIRD_PARTY_NOTICES.md)
+and the [Little Commando notices](https://github.com/littleweirdo-studio/little-weirdo/blob/main/little-commando/THIRD_PARTY_NOTICES.md).
