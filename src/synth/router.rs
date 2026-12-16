@@ -21,11 +21,16 @@ fn default_lfo_to_balance() -> i8 {
 
 pub struct Router {
     pub config: RoutingConfiguration,
+    /// Filter cutoff modulation depth as a percentage of the full LFO sweep.
+    pub lfo_filter_amount: u8,
 }
 
 impl Router {
-    pub fn new(config: RoutingConfiguration) -> Self {
-        Self { config }
+    pub fn new(config: RoutingConfiguration, lfo_filter_amount: u8) -> Self {
+        Self {
+            config,
+            lfo_filter_amount,
+        }
     }
 
     pub fn reload(&mut self, config: RoutingConfiguration) {

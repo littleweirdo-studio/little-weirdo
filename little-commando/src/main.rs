@@ -321,7 +321,7 @@ fn main() -> anyhow::Result<()> {
     let selected_midi_port = midi_ports
         .iter()
         .position(|name| name.contains("IAC"))
-        .unwrap_or(0);
+ 34       .unwrap_or(0);
     let (midi_status, midi_connection) = connect_midi_port(
         (!midi_ports.is_empty()).then_some(selected_midi_port),
         audio_tx.clone(),

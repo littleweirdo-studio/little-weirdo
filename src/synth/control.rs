@@ -146,6 +146,7 @@ impl<'a> SynthControl<'a> {
                     ) << index)
                 },
             ),
+            lfo_to_filter_amount: self.synth.router.lfo_filter_amount,
             reversed_envelopes: self
                 .synth
                 .envelops

@@ -159,9 +159,11 @@ patches remain readable; older software cannot read the new filter kinds.
 The internal and external filters have independent settings and can be enabled
 together. `external_filter` selects which filter the controls edit; the host
 must configure the external filter itself. The routed filter LFO modulates both
-enabled filters, and `SynthControl::lfo_filter_cutoff` reports its current
-cutoff for the host. Legacy patches retain their selected filter and leave the
-other disabled. Use `Patch::from_postcard` to read current and older patches.
+enabled filters; `lfo_to_filter_amount` scales a symmetric cutoff sweep around
+the configured cutoff from 0 to 100% (default 100), and
+`SynthControl::lfo_filter_cutoff` reports the current cutoff for the host. Legacy
+patches keep full depth and their selected filter, leaving the other disabled.
+Use `Patch::from_postcard` to read current and older patches.
 Little Commando can edit both settings, but its audio has no external codec.
 - [synth patches](examples/soundbank/synth/patches/original/) for examples.
 - Sample patches (`sampler_*.json`) live in the same folder. A patch selects its

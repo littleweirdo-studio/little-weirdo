@@ -41,6 +41,9 @@ pub const AMOUNT_OF_VOICES: usize = 8;
 /// Number of output channels (stereo)
 pub const AMOUNT_OF_OUTPUT_CHANNELS: usize = 2;
 
+/// Maximum cutoff deviation each side of the patch cutoff at 100% filter LFO amount.
+const FILTER_LFO_FULL_DEPTH: i16 = 10_000;
+
 /// Main synthesizer struct that handles audio generation
 pub struct Synth {
     sample_rate: u16,
@@ -196,7 +199,7 @@ impl Synth {
             bitcrunch: Bitcrunch::new(patch.bitcrunch_config),
             delay: Delay::new(patch.delay_config, sample_rate),
             flanger: Flanger::new(patch.flanger_config, sample_rate),
-            router: Router::new(patch.routering_config),
+            router: Router::new(patch.routering_config, patch.lfo_to_filter_amount),
             active_note: [0; AMOUNT_OF_VOICES],
             voice_velocities: [0; AMOUNT_OF_VOICES],
             voice_pitch_valid: [true; AMOUNT_OF_VOICES],
@@ -396,6 +399,7 @@ impl Synth {
         }
 
         self.router.reload(patch.routering_config);
+        self.router.lfo_filter_amount = patch.lfo_to_filter_amount;
 
         //effects
         self.filter.reload(internal_filter);
@@ -549,13 +553,26 @@ impl Synth {
                 None
             };
         if let Some(lfo_index) = filter_lfo {
-            let lfo_filter = 1_000 + math::percentage(10_000, lfos[lfo_index]);
-            self.lfo_filter_cutoff = Some(lfo_filter as u16);
+            let base = if self.internal_filter_config.enabled {
+                self.internal_filter_config.cutoff_frequency
+            } else {
+                self.external_filter_config.cutoff_frequency
+            };
+            let depth = math::percentage(
+                FILTER_LFO_FULL_DEPTH,
+                i16::from(self.router.lfo_filter_amount),
+            );
+            // LFO output is 0..=100; map it to -100..=100 so the cutoff sweeps
+            // symmetrically around the configured cutoff.
+            let offset = lfos[lfo_index] * 2 - 100;
+            let lfo_filter = (i32::from(base) + i32::from(math::percentage(depth, offset)))
+                .clamp(0, i32::from(u16::MAX)) as u16;
+            self.lfo_filter_cutoff = Some(lfo_filter);
             if self.internal_filter_config.enabled
-                && self.filter.config.cutoff_frequency != lfo_filter as u16
+                && self.filter.config.cutoff_frequency != lfo_filter
             {
                 let mut config = self.internal_filter_config;
-                config.cutoff_frequency = lfo_filter as u16;
+                config.cutoff_frequency = lfo_filter;
                 self.filter.reload(config);
             }
         } else if self.filter.config.cutoff_frequency
@@ -779,6 +796,18 @@ mod tests {
         Arc, Synth,
     };
 
+    fn lfo_cutoff_range(synth: &mut Synth, samples: usize) -> (u16, u16) {
+        let mut min = u16::MAX;
+        let mut max = 0;
+        for _ in 0..samples {
+            synth.clock();
+            let cutoff = synth.lfo_filter_cutoff.unwrap();
+            min = min.min(cutoff);
+            max = max.max(cutoff);
+        }
+        (min, max)
+    }
+
     fn tuning_synth(fm: bool) -> Synth {
         let mut patch: Patch = serde_json::from_slice(include_bytes!(
             "../examples/soundbank/synth/patches/original/bass.json"
@@ -898,6 +927,88 @@ mod tests {
             previous_cutoff = cutoff;
         }
         assert!(audible && cutoff_changed);
+    }
+
+    #[test]
+    fn filter_lfo_amount_sweeps_symmetrically_around_patch_cutoff_and_is_saved() {
+        // Arrange
+        let mut synth = tuning_synth(false);
+        synth.control().toggle_filter();
+        synth.control().change_lfo(0, 0, 1);
+        synth.control().set_lfo_routing(0, -1, 0, -1);
+        synth.note_on(60, 127);
+        assert_eq!(synth.control().lfo_filter_amount(), 100);
+        let base_cutoff = synth.control().filter_config(false).cutoff_frequency;
+        assert_eq!(base_cutoff, 5_000);
+
+        // Act: full depth sweeps 10_000 each side of the patch cutoff.
+        let (full_min, full_max) = lfo_cutoff_range(&mut synth, 4_000);
+
+        // Assert
+        assert!(full_min < base_cutoff, "full sweep minimum was {full_min}");
+        assert!(full_max > base_cutoff, "full sweep maximum was {full_max}");
+        assert!(full_min < 1_000, "full sweep minimum was {full_min}");
+        assert!(full_max > 9_000, "full sweep maximum was {full_max}");
+
+        // A lower amount narrows the symmetric sweep without moving its centre.
+        synth.control().set_lfo_filter_amount(50);
+        let (half_min, half_max) = lfo_cutoff_range(&mut synth, 4_000);
+        assert!(half_min >= full_min, "half sweep minimum was {half_min}");
+        assert!(half_max <= full_max, "half sweep maximum was {half_max}");
+        assert!(
+            half_max - half_min < full_max - full_min,
+            "half sweep {} should be narrower than full sweep {}",
+            half_max - half_min,
+            full_max - full_min
+        );
+
+        // Zero depth holds the cutoff configured in the patch.
+        synth.control().set_lfo_filter_amount(0);
+        for _ in 0..4_000 {
+            synth.clock();
+            assert_eq!(synth.lfo_filter_cutoff, Some(base_cutoff));
+        }
+
+        // The centre follows later cutoff changes.
+        synth.control().change_cutoff(10);
+        synth.clock();
+        assert_eq!(synth.lfo_filter_cutoff, Some(2_550));
+
+        // Amounts above 100 clamp, and the amount is saved and reloaded.
+        synth.control().set_lfo_filter_amount(u8::MAX);
+        assert_eq!(synth.control().lfo_filter_amount(), 100);
+        synth.control().set_lfo_filter_amount(42);
+        assert_eq!(synth.control().lfo_filter_amount(), 42);
+        let saved = synth.control().get_current_patch();
+        assert_eq!(saved.lfo_to_filter_amount, 42);
+        assert!(synth.control().replace_stored_patch(0, saved));
+        synth.control().set_lfo_filter_amount(7);
+        synth.load_patch(0).unwrap();
+        assert_eq!(synth.control().lfo_filter_amount(), 42);
+    }
+
+    #[test]
+    fn filter_lfo_amount_uses_the_external_cutoff_when_internal_filter_is_disabled() {
+        // Arrange
+        let mut synth = tuning_synth(false);
+        synth.control().set_external_filter(true);
+        synth.control().toggle_filter();
+        synth.control().change_cutoff(10);
+        synth.control().change_lfo(0, 0, 1);
+        synth.control().set_lfo_filter_amount(0);
+        synth.control().set_lfo_routing(0, -1, 0, -1);
+
+        // Act
+        synth.clock();
+        let held = synth.control().lfo_filter_cutoff();
+        synth.control().set_lfo_filter_amount(100);
+        let (min, max) = lfo_cutoff_range(&mut synth, 4_000);
+
+        // Assert
+        assert_eq!(held, Some(2_550));
+        assert!(min < 2_550, "sweep minimum was {min}");
+        assert!(max > 2_550, "sweep maximum was {max}");
+        assert!(max <= 12_550, "sweep maximum was {max}");
     }
 
     #[test]

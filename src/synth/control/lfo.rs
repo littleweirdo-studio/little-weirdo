@@ -45,4 +45,18 @@ impl SynthControl<'_> {
     pub fn lfo_filter_cutoff(&self) -> Option<u16> {
         self.synth.lfo_filter_cutoff
     }
+
+    /// Set the routed filter LFO depth as a percentage of the full sweep.
+    ///
+    /// The cutoff sweeps symmetrically around the filter's configured cutoff,
+    /// clamped to the valid cutoff range. The value is clamped to 0..=100. The
+    /// depth is retained even while filter routing is off.
+    pub fn set_lfo_filter_amount(&mut self, amount: u8) {
+        self.synth.router.lfo_filter_amount = amount.min(100);
+    }
+
+    /// Filter LFO depth as a percentage of the full sweep.
+    pub fn lfo_filter_amount(&self) -> u8 {
+        self.synth.router.lfo_filter_amount
+    }
 }

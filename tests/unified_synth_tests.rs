@@ -345,7 +345,7 @@ fn patches_without_a_source_are_oscillator_patches() {
     // Postcard patches written before sample sources lack the trailing field.
     let mut bytes = [0; 2048];
     let encoded = postcard::to_slice(&patch, &mut bytes).unwrap();
-    let without_source = &encoded[..encoded.len() - 2];
+    let without_source = &encoded[..encoded.len() - 3];
     let restored = Patch::from_postcard(without_source).unwrap();
     assert_eq!(restored.source, SoundSource::Oscillators);
 }
@@ -356,11 +356,11 @@ fn legacy_sample_patches_default_to_linear_without_masking_truncation() {
     patch.logarithmic_envelopes = 255;
     let mut buffer = [0; 2048];
     let encoded = postcard::to_slice(&patch, &mut buffer).unwrap();
-    let old = &encoded[..encoded.len() - 1];
+    let old = &encoded[..encoded.len() - 2];
     let decoded = Patch::from_postcard(old).unwrap();
     assert_eq!(decoded.source, patch.source);
     assert_eq!(decoded.logarithmic_envelopes, 0);
-    assert!(Patch::from_postcard(&encoded[..encoded.len() - 3]).is_err());
+    assert!(Patch::from_postcard(&encoded[..encoded.len() - 4]).is_err());
 }
 
 #[test]

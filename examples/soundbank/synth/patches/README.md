@@ -96,6 +96,7 @@ Manages signal flow:
 - `voices_to_envelop`: Voice-to-envelope mapping
 - `lfo_to_voice`: LFO-to-voice routing with enable flags
 - `lfo_to_filter`: LFO #0 modulates filter cutoff
+- `lfo_to_filter_amount`: Symmetric filter cutoff modulation depth around the configured cutoff, from 0 to 100% (default 100), stored at the patch root
 - `lfo_to_freq`: LFO #0 modulates oscillator frequencies
 - `lfo_to_freq_amount`: Amount of frequency modulation in Hz
 

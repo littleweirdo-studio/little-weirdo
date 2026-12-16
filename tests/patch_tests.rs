@@ -5,7 +5,8 @@ use little_weirdo::synth::{
         waveforms::{BoxedWaveform, BoxedWaveforms},
     },
     noise::NoiseKind,
-    patch::{Patch, SynthMode},
+    patch::{Patch, PatchError, SynthMode},
+    sample_voice::BoxedSamples,
     Synth, AMOUNT_OF_VOICES,
 };
 use std::sync::Arc;
@@ -79,7 +80,7 @@ fn digital_gain_roundtrips_and_legacy_postcard_defaults_to_unity() {
     patch.digital_gain = 300;
     let mut buffer = [0; 512];
     let bytes = postcard::to_slice(&patch, &mut buffer).unwrap();
-    assert!(Patch::from_postcard(&bytes[..bytes.len() - 5]).is_err());
+    assert!(Patch::from_postcard(&bytes[..bytes.len() - 6]).is_err());
 }
 
 #[test]
@@ -224,6 +225,51 @@ fn filter_source_roundtrips_and_legacy_postcard_defaults_to_internal() {
 }
 
 #[test]
+fn filter_lfo_amount_defaults_roundtrips_and_is_validated() {
+    let mut patch: Patch = serde_json::from_slice(include_bytes!(
+        "../examples/soundbank/synth/patches/original/bass.json"
+    ))
+    .unwrap();
+    assert_eq!(patch.lfo_to_filter_amount, 100);
+
+    // JSON patches written before the control existed default to full depth.
+    let mut value = serde_json::to_value(&patch).unwrap();
+    value
+        .as_object_mut()
+        .unwrap()
+        .remove("lfo_to_filter_amount");
+    let legacy_json: Patch = serde_json::from_value(value).unwrap();
+    assert_eq!(legacy_json.lfo_to_filter_amount, 100);
+
+    for amount in [0, 1, 50, 100] {
+        patch.lfo_to_filter_amount = amount;
+        let json = serde_json::to_string(&patch).unwrap();
+        let decoded: Patch = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded.lfo_to_filter_amount, amount);
+
+        let mut buffer = [0; 512];
+        let bytes = postcard::to_slice(&patch, &mut buffer).unwrap();
+        let decoded = Patch::from_postcard(bytes).unwrap();
+        assert_eq!(decoded.lfo_to_filter_amount, amount);
+    }
+
+    // Postcard assets from before the control was added default to full depth.
+    let legacy = Patch::from_postcard(include_bytes!(
+        "../examples/soundbank/synth/patches/src/fm_basic.lwp"
+    ))
+    .unwrap();
+    assert_eq!(legacy.lfo_to_filter_amount, 100);
+
+    patch.lfo_to_filter_amount = 101;
+    assert_eq!(
+        patch
+            .validate(&BoxedSamples::new(), &BoxedWaveforms::new())
+            .unwrap_err(),
+        PatchError::InvalidLfoFilterAmount
+    );
+}
+
+#[test]
 fn legacy_external_bypasses_internal_but_independent_filters_run_together() {
     let mut patch: Patch = serde_json::from_slice(include_bytes!(
         "../examples/soundbank/synth/patches/original/bass.json"
@@ -284,7 +330,7 @@ fn independent_filter_settings_roundtrip_and_legacy_migration() {
             patch.external_filter_config = None;
             let mut buffer = [0; 512];
             let bytes = postcard::to_slice(&patch, &mut buffer).unwrap();
-            let legacy = Patch::from_postcard(&bytes[..bytes.len() - 3]).unwrap();
+            let legacy = Patch::from_postcard(&bytes[..bytes.len() - 4]).unwrap();
             let (internal, external) = legacy.filter_configs();
             assert_eq!(internal.enabled, enabled && !selected_external);
             assert_eq!(external.enabled, enabled && selected_external);
@@ -320,7 +366,7 @@ fn independent_filter_settings_roundtrip_and_legacy_migration() {
         assert!(matches!(external.kind_of_filter, KindOfFilter::HighShelf));
         assert!(matches!(external.slope, FilterSlope::Db24));
     }
-    for cut in 4..=8 {
+    for cut in 5..=9 {
         assert!(Patch::from_postcard(&bytes[..bytes.len() - cut]).is_err());
     }
 }

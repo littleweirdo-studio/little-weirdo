@@ -115,6 +115,8 @@ pub enum PatchError {
     InvalidGlideRate,
     /// The overdrive threshold must fit in a signed 16-bit sample.
     InvalidOverdriveThreshold,
+    /// The filter LFO depth must be a percentage from 0 to 100.
+    InvalidLfoFilterAmount,
 }
 
 impl From<SampleConfigError> for PatchError {
@@ -163,6 +165,9 @@ pub struct Patch {
     /// Bit mask of envelopes using the logarithmic phase curve.
     #[serde(default)]
     pub logarithmic_envelopes: u8,
+    /// Filter cutoff modulation depth as a percentage of the full LFO sweep.
+    #[serde(default = "default_lfo_to_filter_amount")]
+    pub lfo_to_filter_amount: u8,
 }
 
 #[derive(Deserialize)]
@@ -199,6 +204,12 @@ struct LegacySourcePatch {
     source: SoundSource,
 }
 
+#[derive(Deserialize)]
+struct LegacyLogPatch {
+    base: LegacySourcePatch,
+    logarithmic_envelopes: u8,
+}
+
 impl From<LegacyReversePatch> for Patch {
     fn from(patch: LegacyReversePatch) -> Self {
         let mut current = Self::from(patch.base);
@@ -211,6 +222,14 @@ impl From<LegacySourcePatch> for Patch {
     fn from(patch: LegacySourcePatch) -> Self {
         let mut current = Self::from(patch.base);
         current.source = patch.source;
+        current
+    }
+}
+
+impl From<LegacyLogPatch> for Patch {
+    fn from(patch: LegacyLogPatch) -> Self {
+        let mut current = Self::from(patch.base);
+        current.logarithmic_envelopes = patch.logarithmic_envelopes;
         current
     }
 }
@@ -237,11 +256,16 @@ impl From<LegacyPatch> for Patch {
             reversed_envelopes: 0,
             source: SoundSource::Oscillators,
             logarithmic_envelopes: 0,
+            lfo_to_filter_amount: default_lfo_to_filter_amount(),
         }
     }
 }
 
 fn default_digital_gain() -> u16 {
+    100
+}
+
+fn default_lfo_to_filter_amount() -> u8 {
     100
 }
 
@@ -291,6 +315,9 @@ impl Patch {
             || !valid_lfo(routing.lfo_to_balance)
         {
             return Err(PatchError::InvalidRouting);
+        }
+        if self.lfo_to_filter_amount > 100 {
+            return Err(PatchError::InvalidLfoFilterAmount);
         }
         Ok(())
     }
@@ -374,6 +401,9 @@ impl Patch {
     pub fn from_postcard(bytes: &[u8]) -> Result<Self, postcard::Error> {
         match postcard::from_bytes(bytes) {
             Err(error @ postcard::Error::DeserializeUnexpectedEnd) => {
+                if let Ok((patch, [])) = postcard::take_from_bytes::<LegacyLogPatch>(bytes) {
+                    return Ok(patch.into());
+                }
                 if let Ok((patch, [])) = postcard::take_from_bytes::<LegacySourcePatch>(bytes) {
                     return Ok(patch.into());
                 }

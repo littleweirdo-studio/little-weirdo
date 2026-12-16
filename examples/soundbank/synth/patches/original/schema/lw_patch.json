@@ -12,6 +12,13 @@
       "default": 100,
       "description": "Digital output gain percentage, applied after main gain; 100 is unity"
     },
+    "lfo_to_filter_amount": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 100,
+      "default": 100,
+      "description": "Depth of the symmetric filter cutoff sweep around the configured cutoff as a percentage; omitted means 100"
+    },
     "voices": {
       "type": "array",
       "items": {
