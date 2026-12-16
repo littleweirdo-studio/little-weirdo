@@ -4,6 +4,7 @@
 *.p
 /docs/.asciidoctor
 /docs/*.pdf
+/little-commando-patches
 .vscode
 *.bin
 /*.json

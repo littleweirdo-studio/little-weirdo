@@ -4,27 +4,21 @@ use cpal::StreamConfig;
 use cpal::traits::{DeviceTrait, HostTrait};
 use little_weirdo::effects::bitcrunch::BitcrunchConfiguration;
 use little_weirdo::effects::filter::{FilterConfig, FilterSlope};
+use little_weirdo::synth;
 use little_weirdo::synth::control::VoiceGroup;
-use little_weirdo::synth::data::patches::{BoxedPatch, BoxedPatches, Patches};
+use little_weirdo::synth::data::patches::Patches;
+use little_weirdo::synth::data::waveforms::Waveforms;
 use little_weirdo::synth::envelope::EnvelopeCurve;
 use little_weirdo::synth::noise::NoiseKind;
-use little_weirdo::synth::patch::{Patch, SynthMode};
-use little_weirdo::synth::sample_voice::{BoxedSample, BoxedSamples};
-use little_weirdo::synth::{
-    self,
-    data::waveforms::{BoxedWaveform, BoxedWaveforms, Waveforms},
-};
+use little_weirdo::synth::patch::SynthMode;
 use midi_control::MidiMessage;
-use std::env;
-use std::fs;
-use std::fs::read_dir;
-use std::path::PathBuf;
 use std::{
     collections::HashSet,
     sync::{Arc, Mutex, mpsc},
 };
 
 mod app;
+mod assets;
 mod audio;
 mod commands;
 mod editor;
@@ -220,46 +214,8 @@ fn main() -> anyhow::Result<()> {
     let device = output_devices[selected_audio_device].1.clone();
     let config: StreamConfig = device.default_output_config()?.into();
 
-    let manifest_dir = env::var("CARGO_MANIFEST_DIR")?;
-    let base_path = PathBuf::from(manifest_dir);
-
-    let mut waveforms = BoxedWaveforms::new();
-
-    // Read all files from the patches directory
-    let mut paths: Vec<_> = read_dir(base_path.join("soundbank").join("synth").join("waveforms"))
-        .unwrap()
-        .filter_map(Result::ok)
-        .collect();
-
-    paths.sort_by_key(|dir| dir.file_name());
-    for entry in paths {
-        let path = entry.path();
-
-        // Only process JSON files
-        if let Some(extension) = path.extension()
-            && extension == "raw"
-        {
-            let contents = fs::read(path)?;
-            waveforms.add(BoxedWaveform::new(&contents));
-        }
-    }
-
-    let waveforms = Arc::new(waveforms);
-
-    let mut samples = BoxedSamples::new();
-    let mut sample_paths: Vec<_> =
-        read_dir(base_path.join("soundbank").join("synth").join("samples"))
-            .unwrap()
-            .filter_map(Result::ok)
-            .collect();
-    sample_paths.sort_by_key(|dir| dir.file_name());
-    for entry in sample_paths {
-        let path = entry.path();
-        if path.extension().is_some_and(|extension| extension == "raw") {
-            samples.add(BoxedSample::new(fs::read(path)?));
-        }
-    }
-    let samples = Arc::new(samples);
+    let waveforms = Arc::new(assets::waveforms());
+    let samples = Arc::new(assets::samples());
 
     let waveform_plots = (0..waveforms.len())
         .filter_map(|index| {
@@ -276,38 +232,13 @@ fn main() -> anyhow::Result<()> {
         })
         .collect();
 
-    let _patch_dir = "soundbank/synth/patches";
-
-    // Read all files from the patches directory
-    let mut paths: Vec<_> = read_dir(base_path.join("soundbank").join("synth").join("patches"))
-        .unwrap()
-        .filter_map(Result::ok)
-        .collect();
-
-    // Sort directory entries by filename for consistent processing
-    paths.sort_by_key(|dir| dir.file_name());
-    let mut patches = BoxedPatches::new();
-    for entry in paths {
-        let path = entry.path();
-
-        // Only process JSON files
-        if let Some(extension) = path.extension()
-            && extension == "json"
-        {
-            let json_content = fs::read_to_string(&path).expect("Failed to read JSON file");
-            // Parse JSON
-            let patch: Patch = serde_json::from_str(&json_content).unwrap();
-            let boxed_patch = BoxedPatch::new(patch);
-            patches.add(boxed_patch);
-        }
-    }
-
-    let patches: Arc<BoxedPatches> = Arc::new(patches);
-
+    let patches = assets::patches()?;
+    let amount_of_patches = Patches::size(&patches);
     let first_patch = patches
         .get_patches_reference(0)
         .ok_or_else(|| anyhow::anyhow!("the bundled patch bank is empty"))?;
     let fm = first_patch.fm_config;
+    let patches = Arc::new(patches);
 
     let live_audio = Arc::new(LiveAudio::new());
 
@@ -321,7 +252,7 @@ fn main() -> anyhow::Result<()> {
     let selected_midi_port = midi_ports
         .iter()
         .position(|name| name.contains("IAC"))
- 34       .unwrap_or(0);
+        .unwrap_or(0);
     let (midi_status, midi_connection) = connect_midi_port(
         (!midi_ports.is_empty()).then_some(selected_midi_port),
         audio_tx.clone(),
@@ -425,7 +356,6 @@ fn main() -> anyhow::Result<()> {
     let patch = patches
         .get_patches_reference(0)
         .ok_or_else(|| anyhow::anyhow!("the bundled patch bank is empty"))?;
-    let amount_of_patches = patches.size();
 
     let mut panel = SynthPanel {
         fm_enabled: fm.enabled,
@@ -498,7 +428,7 @@ fn main() -> anyhow::Result<()> {
             patch.lfos[3].time,
         ],
     };
-    let patch_dir = base_path.join("soundbank").join("synth").join("patches");
+    let patch_dir = assets::patch_output_directory();
     let ui_result = run_terminal_ui(
         &mut panel, &audio_tx, &device_tx, &status_rx, &edit_rx, &synth, &patch_dir,
     );

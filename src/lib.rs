@@ -17,11 +17,13 @@
 //!
 //! ## Features
 //! - `no_std` library optimized for embedded devices
-//! - Lightweight and efficient (no floating point calculations)
-//! - Waveform (table) based additive/subtractive and granular (sort-of) synthesizer.
-//! - Sample (sound-font-a-like) based synthesizer
-//! - Customizable patches
-//! - Real-time audio processing and effects (distortion/overdrive, filters, echo/delay, bit-crunch, lfo, ring-modulation)
+//! - Lightweight integer-only DSP (no floating-point calculations)
+//! - Wavetable oscillators with additive/subtractive and granular-style waveforms
+//! - Sample playback, including loops and one-shot drum patches
+//! - Two-operator FM synthesis
+//! - Customizable JSON and Postcard patches
+//! - Real-time effects (overdrive, bitcrunch, delay, flanger) and low/high/band/notch/shelf filters
+//! - LFO routing, reversed and logarithmic envelopes, mixer and live parameter control
 //! - Modular architecture for easy extension
 //!
 //! The library is designed to be highly customizable, allowing developers to create their own synthesizers and effects using the provided components.

@@ -1,9 +1,8 @@
 
 == Synthesizer Patch Configuration
 
-Patches define the complete configuration of the synthesizer, including voice settings, envelopes, LFOs, filters, mixer, effects, and routing. The patch structure is defined by the 
-lw_patch.json
- schema.
+Patches define the complete configuration of the synthesizer, including voice settings, envelopes, LFOs, filters, mixer, effects, and routing. The patch structure is defined by the
+`lw_patch.json` schema in `examples/soundbank/synth/patches/original/schema/`.
 
 === Voice Configuration
 
@@ -24,6 +23,10 @@ Eight ADSR envelopes control sound shaping:
 - decay_time: Decay time in milliseconds
 - release_time: Release time in milliseconds
 - sustain_level: Sustain level percentage (0-100)
+
+The patch-level `reversed_envelopes` and `logarithmic_envelopes` bitmasks select inverted
+envelopes and logarithmic phase curves per voice. Both default to zero (normal linear
+envelopes) when omitted.
 
 === Low Frequency Oscillators (LFOs)
 
@@ -65,10 +68,16 @@ independent operator envelopes or multi-operator algorithms.
 Global filter settings:
 
 - cutoff_frequency: Filter cutoff (0-65535)
-- resonance: Filter resonance (0-65535)
-- kind_of_filter: Filter type ('Low', 'High', 'Band', or 'Notch')
+- resonance: Filter resonance, or shelf gain for shelving filters (0-65535 maps to -12..=12 dB; use `shelf_gain_control`/`shelf_gain_db`)
+- kind_of_filter: Filter type ('Low', 'High', 'Band', 'Notch', 'LowShelf', or 'HighShelf')
 - slope: Filter slope ('Db12' or 'Db24', defaults to 'Db12')
 - enabled: Enable/disable filter
+
+`filter_config` configures the internal filter. The optional `external_filter_config`
+holds independent settings for a host-provided external filter. `external_filter` only
+selects which filter the controls edit; both enabled filters process audio. Legacy
+patches that omit `external_filter_config` use `filter_config` for the selected filter
+and leave the other disabled.
 
 === Mixer Configuration
 

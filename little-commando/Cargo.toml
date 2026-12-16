@@ -1,8 +1,15 @@
 [package]
 name = "little-commando"
-version = "0.1.0"
+version = "0.1.5"
 edition = "2024"
 rust-version = "1.88"
+authors = ["Daniël⚡ <daniel@hi-squeaky-things.nl>"]
+description = "Terminal synthesizer and MIDI monitor for Little Weirdo"
+license = "MIT AND GPL-2.0-only"
+repository = "https://github.com/hi-squeaky-things/little-weirdo"
+readme = "README.md"
+keywords = ["synthesizer", "midi", "tui", "audio"]
+categories = ["command-line-utilities", "multimedia::audio"]
 
 [lints]
 workspace = true
@@ -15,7 +22,7 @@ midir = "0.11.0"
 midi-control = "0.2.3"
 ratatui = "0.29.0"
 serde_json = "1.0.151"
-little_weirdo = { path = "../" }
+little_weirdo = { version = "=0.1.5", path = "../" }
 
 [dev-dependencies]
 postcard = "1.1.3"

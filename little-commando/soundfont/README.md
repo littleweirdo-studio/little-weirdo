@@ -11,5 +11,9 @@ sample patches (`sf_*.json` in `../soundbank/synth/patches`) and appends their s
 - Run `python3 sf2_to_patches.py [first_sample_id]` to regenerate; edit `PRESETS` to pick
   other General MIDI programs.
 
-`TimGM6mb.sf2` is by Tim Brechbill and is distributed under the GPL v2. Check that this is
-compatible with how you redistribute the converted samples.
+## License
+
+`TimGM6mb.sf2` is by Tim Brechbill and is distributed under the GNU General Public
+License version 2 (`../LICENSE-GPL-2.0.txt`). The generated `sf_*.json` patches and
+`016..023_sample.raw` samples are derived from it and are distributed under the same
+terms. See `../THIRD_PARTY_NOTICES.md`.
