@@ -1,7 +1,8 @@
 # Third-party notices
 
 The Little Weirdo library code is licensed under the MIT License (see `LICENSE`).
-Bundled example audio assets keep the terms of their original sources.
+Project-owned example audio assets are also distributed under the MIT License.
+The bundled AKWF waveforms are dedicated to the public domain under CC0 1.0.
 
 ## Adventure Kid Waveforms (AKWF)
 
@@ -21,9 +22,8 @@ Bundled example audio assets keep the terms of their original sources.
 - Files: `examples/soundbank/synth/waveforms/original/54_CONTRA_BASS.wav` and
   `55_HST_SLAP_BASS.wav`, plus converted files `054_sample.raw` and
   `055_sample.raw`.
-- Source pack, attribution and license are not yet documented in this
-  repository. Do not redistribute these files until that information is
-  confirmed.
+- Project-owned assets created for Little Weirdo and distributed under the
+  MIT License (see `LICENSE`).
 
 ## Example wavetable samples
 
@@ -35,6 +35,5 @@ Bundled example audio assets keep the terms of their original sources.
   `06_Bongo Basic`, `07_Clap 707`, `08_Clave Bam Vin`, `09_Crash 707`,
   `10_Harp Concert C4`, `11_Brass`, `12_Grand Piano C3 f`,
   `13_Organ Tonewheel C3`, `14_Acoustic Bass C4`, and `15_Kato E5`.
-- Source pack, attribution and license are not yet documented in this
-  repository. Do not redistribute these files until that information is
-  confirmed.
+- Project-owned assets created for Little Weirdo and distributed under the
+  MIT License (see `LICENSE`).

@@ -52,7 +52,7 @@ the status bar.
 
 ## Licensing
 
-The application code is MIT licensed. Bundled SoundFont-derived samples and patches are
-GPLv2; other bundled audio samples retain their source-pack terms. See
+The application code and project-owned audio assets are MIT licensed. Bundled
+SoundFont-derived samples and patches are GPLv2; the AKWF waveforms are CC0 1.0. See
 [THIRD_PARTY_NOTICES.md](https://github.com/littleweirdo-studio/little-weirdo/blob/main/little-commando/THIRD_PARTY_NOTICES.md)
 for details.

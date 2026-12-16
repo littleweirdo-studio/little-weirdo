@@ -118,7 +118,9 @@ benchmarks and filter coefficient cache notes are in
 
 ## License
 
-Library code is licensed under the [MIT License](LICENSE). Bundled example audio assets
-have separate terms; see
+Library code and project-owned example audio assets are licensed under the
+[MIT License](LICENSE). Bundled AKWF waveforms are CC0 1.0. SoundFont-derived assets in
+Little Commando are GPLv2; see
 [THIRD_PARTY_NOTICES.md](https://github.com/littleweirdo-studio/little-weirdo/blob/main/THIRD_PARTY_NOTICES.md)
-and the [Little Commando notices](https://github.com/littleweirdo-studio/little-weirdo/blob/main/little-commando/THIRD_PARTY_NOTICES.md).
+and the [Little Commando notices](https://github.com/littleweirdo-studio/little-weirdo/blob/main/little-commando/THIRD_PARTY_NOTICES.md)
+for details.

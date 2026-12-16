@@ -21,8 +21,8 @@ The Little Commando application code is licensed under the MIT License (see
   `AKWF_granular_0044.wav` were created by Kristoffer Ekstrand /
   Adventure Kid and are dedicated to the public domain under CC0 1.0.
   Source: <https://github.com/KristofferKarlAxelEkstrand/AKWF-FREE>.
-- The source pack, attribution and license for the remaining bundled
-  waveforms (`CONTRA_BASS`, `HST_SLAP_BASS`) and the example samples are not
-  yet documented in this repository. Do not redistribute these files until
-  that information is confirmed. The original filenames are listed in the
-  repository's `examples/soundbank/` README tables.
+- The remaining bundled waveforms (`CONTRA_BASS`, `HST_SLAP_BASS`) and the
+  example samples are project-owned assets created for Little Weirdo and are
+  distributed under the MIT License (see `LICENSE-MIT`). The original
+  filenames are listed in the repository's `examples/soundbank/` README
+  tables.
