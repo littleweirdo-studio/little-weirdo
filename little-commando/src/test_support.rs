@@ -1,6 +1,6 @@
 //! Small panel fixtures for terminal and input tests.
 
-use crate::{Menu, SynthPanel, audio::LiveAudio, editor::Editor};
+use crate::{Menu, NoteInputMode, SynthPanel, audio::LiveAudio, editor::Editor};
 use little_weirdo::synth::patch::Patch;
 use std::{collections::HashSet, sync::Arc};
 
@@ -45,6 +45,8 @@ pub(crate) fn panel(patch: Patch) -> SynthPanel {
         editor: Editor::new(patch.clone()),
         edit_pending: false,
         keyboard_octave_shift: 0,
+        key_release_supported: true,
+        note_input_mode: NoteInputMode::Hold,
         held_keyboard_notes: HashSet::new(),
         audio_devices: Vec::new(),
         selected_audio_device: 0,

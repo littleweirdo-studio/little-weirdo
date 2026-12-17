@@ -49,9 +49,14 @@ To run from a repository checkout or prepare a release, see
   devices and patches.
 - `Up` / `Down`: select a parameter.
 - `Left` / `Right`: change the selected value.
-- `1`–`8`: play notes; `+` / `-`: shift the keyboard octave.
+- `1`–`8`: play or toggle notes; `+` / `-`: shift the keyboard octave.
+- `m`: switch between Hold and Toggle note modes when key-up events are supported.
 - `s`: save the current patch as JSON.
 - `q` / `Esc`: quit.
+
+Terminals that report key releases start in Hold mode. Press `m` to switch to Toggle mode,
+where a second press stops the note. Terminals without key-release support start in Toggle
+mode. Tap note keys in Toggle mode; legacy terminals may repeat a key while it is held.
 
 In `ADD/SUB VOICE`, select the synth mode and an edit layer. Mono has eight layers per
 note, Bi has four, Quad has two, and Octo has one. Choose `All` to edit every layer

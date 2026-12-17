@@ -3,7 +3,7 @@
 use crate::audio::LIVE_SAMPLE_COUNT;
 use crate::editor::mode_name;
 use crate::input::keyboard_note;
-use crate::{Menu, SynthPanel};
+use crate::{Menu, NoteInputMode, SynthPanel};
 use little_weirdo::effects::filter::shelf_gain_db;
 use little_weirdo::synth::envelope::{EnvelopConfiguration, EnvelopeCurve};
 use ratatui::style::Stylize;
@@ -284,9 +284,15 @@ pub(crate) fn draw_panel(frame: &mut ratatui::Frame<'_>, panel: &SynthPanel) {
     .block(Block::default().borders(Borders::BOTTOM));
     frame.render_widget(menus, layout[1]);
 
+    let note_mode = match (panel.note_input_mode, panel.key_release_supported) {
+        (NoteInputMode::Hold, true) => "HOLD, m: mode",
+        (NoteInputMode::Toggle, true) => "TOGGLE, m: mode",
+        (NoteInputMode::Toggle, false) => "TOGGLE, press again to stop",
+        (NoteInputMode::Hold, false) => "HOLD, key-up unavailable",
+    };
     let keyboard_block = Block::default()
         .title(format!(
-            "▀▀▀▀ KEYBOARD C{}-C{}  (+/- octave) ",
+            "▀▀▀▀ KEYBOARD C{}-C{}  (+/- octave) [{note_mode}] ",
             3 + panel.keyboard_octave_shift,
             4 + panel.keyboard_octave_shift
         ))

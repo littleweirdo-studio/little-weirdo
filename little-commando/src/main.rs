@@ -89,6 +89,12 @@ enum Menu {
     SavePatch,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NoteInputMode {
+    Hold,
+    Toggle,
+}
+
 #[derive(Clone, Copy)]
 enum EditCommand {
     SetMode(SynthMode),
@@ -168,6 +174,8 @@ struct SynthPanel {
     editor: editor::Editor,
     edit_pending: bool,
     keyboard_octave_shift: i8,
+    key_release_supported: bool,
+    note_input_mode: NoteInputMode,
     held_keyboard_notes: HashSet<u8>,
     audio_devices: Vec<String>,
     selected_audio_device: usize,
@@ -400,6 +408,8 @@ fn main() -> anyhow::Result<()> {
         }),
         edit_pending: false,
         keyboard_octave_shift: 0,
+        key_release_supported: false,
+        note_input_mode: NoteInputMode::Toggle,
         held_keyboard_notes: HashSet::new(),
         audio_devices,
         selected_audio_device,

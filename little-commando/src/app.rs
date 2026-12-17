@@ -6,7 +6,9 @@ use crate::input::{
 };
 use crate::save::save_patch;
 use crate::ui::draw_panel;
-use crate::{AudioCommand, DeviceCommand, EditCommand, EditFeedback, Menu, SynthPanel};
+use crate::{
+    AudioCommand, DeviceCommand, EditCommand, EditFeedback, Menu, NoteInputMode, SynthPanel,
+};
 use crossterm::{
     event::{
         self, Event, KeyCode, KeyEventKind, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags,
@@ -23,6 +25,20 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
+#[cfg(unix)]
+fn terminal_supports_keyboard_protocol() -> bool {
+    if std::env::var("TERM_PROGRAM").is_ok_and(|program| program == "Apple_Terminal") {
+        return false;
+    }
+
+    crossterm::terminal::supports_keyboard_enhancement().unwrap_or(false)
+}
+
+#[cfg(not(unix))]
+fn terminal_supports_keyboard_protocol() -> bool {
+    false
+}
+
 pub(crate) fn run_terminal_ui(
     panel: &mut SynthPanel,
     audio_tx: &mpsc::Sender<AudioCommand>,
@@ -32,13 +48,27 @@ pub(crate) fn run_terminal_ui(
     synth: &Arc<Mutex<synth::Synth>>,
     patch_dir: &Path,
 ) -> anyhow::Result<()> {
+    let keyboard_protocol_supported = terminal_supports_keyboard_protocol();
+    panel.key_release_supported = cfg!(windows) || keyboard_protocol_supported;
+    panel.note_input_mode = if panel.key_release_supported {
+        NoteInputMode::Hold
+    } else {
+        NoteInputMode::Toggle
+    };
+
     enable_raw_mode()?;
     let mut stdout = io::stdout();
-    execute!(
-        stdout,
-        EnterAlternateScreen,
-        PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::REPORT_EVENT_TYPES)
-    )?;
+    execute!(stdout, EnterAlternateScreen)?;
+    if keyboard_protocol_supported {
+        // Printable note keys need CSI-u reports for their release events.
+        execute!(
+            stdout,
+            PushKeyboardEnhancementFlags(
+                KeyboardEnhancementFlags::REPORT_EVENT_TYPES
+                    | KeyboardEnhancementFlags::REPORT_ALL_KEYS_AS_ESCAPE_CODES,
+            )
+        )?;
+    }
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
     let result = event_loop(
@@ -51,13 +81,36 @@ pub(crate) fn run_terminal_ui(
         patch_dir,
     );
     disable_raw_mode()?;
-    execute!(
-        terminal.backend_mut(),
-        PopKeyboardEnhancementFlags,
-        LeaveAlternateScreen
-    )?;
+    if keyboard_protocol_supported {
+        execute!(terminal.backend_mut(), PopKeyboardEnhancementFlags)?;
+    }
+    execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
     terminal.show_cursor()?;
     result
+}
+
+fn update_keyboard_note(
+    mode: NoteInputMode,
+    kind: KeyEventKind,
+    note: u8,
+    active_notes: &mut HashSet<u8>,
+) -> Option<bool> {
+    match mode {
+        NoteInputMode::Hold => match kind {
+            KeyEventKind::Press if active_notes.insert(note) => Some(true),
+            KeyEventKind::Release if active_notes.remove(&note) => Some(false),
+            KeyEventKind::Press | KeyEventKind::Repeat | KeyEventKind::Release => None,
+        },
+        NoteInputMode::Toggle if kind == KeyEventKind::Press => {
+            if active_notes.remove(&note) {
+                Some(false)
+            } else {
+                active_notes.insert(note);
+                Some(true)
+            }
+        }
+        NoteInputMode::Toggle => None,
+    }
 }
 
 fn event_loop(
@@ -124,16 +177,17 @@ fn event_loop(
         };
         if let Some(note_index) = computer_key_index(key.code) {
             let note = keyboard_note(note_index, panel.keyboard_octave_shift);
-            match key.kind {
-                KeyEventKind::Press if held_notes.insert(note) => {
-                    audio_tx.send(AudioCommand::NoteOn(note, 127))?;
+            if let Some(note_on) =
+                update_keyboard_note(panel.note_input_mode, key.kind, note, &mut held_notes)
+            {
+                let command = if note_on {
                     panel.held_keyboard_notes.insert(note);
-                }
-                KeyEventKind::Release if held_notes.remove(&note) => {
-                    audio_tx.send(AudioCommand::NoteOff(note))?;
+                    AudioCommand::NoteOn(note, 127)
+                } else {
                     panel.held_keyboard_notes.remove(&note);
-                }
-                KeyEventKind::Press | KeyEventKind::Repeat | KeyEventKind::Release => {}
+                    AudioCommand::NoteOff(note)
+                };
+                audio_tx.send(command)?;
             }
             continue;
         }
@@ -142,6 +196,18 @@ fn event_loop(
         }
         match key.code {
             KeyCode::Char('q') | KeyCode::Esc => break,
+            KeyCode::Char('m')
+                if key.kind == KeyEventKind::Press && panel.key_release_supported =>
+            {
+                for note in held_notes.drain() {
+                    audio_tx.send(AudioCommand::NoteOff(note))?;
+                }
+                panel.held_keyboard_notes.clear();
+                panel.note_input_mode = match panel.note_input_mode {
+                    NoteInputMode::Hold => NoteInputMode::Toggle,
+                    NoteInputMode::Toggle => NoteInputMode::Hold,
+                };
+            }
             KeyCode::Char('+') | KeyCode::Char('=') => {
                 shift_keyboard_octave(panel, &mut held_notes, audio_tx, 1)?;
             }
@@ -191,4 +257,76 @@ fn event_loop(
     }
     panel.held_keyboard_notes.clear();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::update_keyboard_note;
+    use crate::NoteInputMode;
+    use crossterm::event::KeyEventKind;
+    use std::collections::HashSet;
+
+    #[test]
+    fn hold_mode_starts_on_press_and_stops_on_release() {
+        // Arrange
+        let mut active_notes = HashSet::new();
+
+        // Act
+        let pressed = update_keyboard_note(
+            NoteInputMode::Hold,
+            KeyEventKind::Press,
+            60,
+            &mut active_notes,
+        );
+        let repeated = update_keyboard_note(
+            NoteInputMode::Hold,
+            KeyEventKind::Repeat,
+            60,
+            &mut active_notes,
+        );
+        let released = update_keyboard_note(
+            NoteInputMode::Hold,
+            KeyEventKind::Release,
+            60,
+            &mut active_notes,
+        );
+
+        // Assert
+        assert_eq!(pressed, Some(true));
+        assert_eq!(repeated, None);
+        assert_eq!(released, Some(false));
+        assert!(active_notes.is_empty());
+    }
+
+    #[test]
+    fn toggle_mode_starts_and_stops_on_successive_presses() {
+        // Arrange
+        let mut active_notes = HashSet::new();
+
+        // Act
+        let pressed = update_keyboard_note(
+            NoteInputMode::Toggle,
+            KeyEventKind::Press,
+            60,
+            &mut active_notes,
+        );
+        let released = update_keyboard_note(
+            NoteInputMode::Toggle,
+            KeyEventKind::Release,
+            60,
+            &mut active_notes,
+        );
+        let pressed_again = update_keyboard_note(
+            NoteInputMode::Toggle,
+            KeyEventKind::Press,
+            60,
+            &mut active_notes,
+        );
+
+        // Assert
+        assert_eq!(pressed, Some(true));
+        assert_eq!(released, None);
+        assert_eq!(pressed_again, Some(false));
+        assert!(active_notes.is_empty());
+    }
 }
