@@ -4,7 +4,7 @@ Little Commando is a terminal synthesizer and MIDI monitor for
 [Little Weirdo](https://github.com/littleweirdo-studio/little-weirdo).
 The bundled waveforms, samples and patches are embedded in the binary.
 
-![Little Commando running in a terminal](../terminal_example.png)
+![Little Commando running in a terminal](https://raw.githubusercontent.com/littleweirdo-studio/little-weirdo/main/terminal_example.png)
 
 ## Install and run
 

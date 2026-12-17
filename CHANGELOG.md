@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.1.6
+
+### `little_weirdo`
+
+- Updated the README feature list to cover sample playback, modulation, effects, filters,
+  live controls and the step sequencer.
+
+### `little-commando`
+
+- Added terminal-aware Hold and Toggle note input modes for the computer keyboard.
+- Added a current CLI screenshot and moved development and release instructions into
+  `little-commando/DEVELOPMENT.md`.
+
 ## 0.1.5
 
 ### `little_weirdo`
