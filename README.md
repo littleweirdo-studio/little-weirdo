@@ -16,14 +16,16 @@ A `no_std` wavetable and sample synthesizer library for embedded devices.
 
 ## Features
 
-- `no_std` library with integer-only DSP
-- Wavetable oscillators with additive, subtractive and granular-style waveforms
-- Sample playback, including looping, pitched samples and one-shot drum patches
+- `no_std` with integer-only DSP for embedded targets
+- Eight oscillator voices allocated across 1, 2, 4, or 8 simultaneous notes
+- Wavetable oscillators for additive, subtractive, and granular-style waveforms, with grain sequencing, noise, glide, and pitch detune
 - Two-operator FM synthesis
-- Overdrive, bitcrunch, delay, flanger, and low/high/band/notch/shelf filters
-- Reversed and logarithmic envelope curves, LFO routing, mixer and voice controls
-- JSON patches for development and compact Postcard patches for embedded targets
-- Live parameter control through `SynthControl`
+- 16-bit PCM sample playback with pitch tracking, loop points, one-shot playback, and note-mapped drum samples
+- Eight ADSR envelopes with reversible output and linear or logarithmic curves; four LFOs route to voice levels, pitch, filter cutoff, and stereo balance
+- Overdrive, bitcrunch, delay, and flanger effects, plus low-, high-, band-, notch-, and shelf filters with 12 or 24 dB slopes
+- Per-voice and main output gain, stereo balance, and live parameter control through `SynthControl`
+- JSON patches for editing and compact Postcard patches, with backward-compatible loading through `Patch::from_postcard`
+- Separate sample-rate-driven 16-step sequencer with 10 note lanes
 
 ## Installation
 
@@ -95,10 +97,10 @@ From a repository checkout, use `cargo run -p little-commando` instead.
 
 ## Examples
 
-- [little_weirdo_example.rs](https://github.com/littleweirdo-studio/little-weirdo/blob/main/examples/little_weirdo_example.rs) — load waveforms and a patch, then render audio.
-- [little_weirdo_patch_tester.rs](https://github.com/littleweirdo-studio/little-weirdo/blob/main/examples/little_weirdo_patch_tester.rs) — render bundled patches to WAV files and check for clipping.
-- [little_weirdo_json_to_postcard.rs](https://github.com/littleweirdo-studio/little-weirdo/blob/main/examples/little_weirdo_json_to_postcard.rs) — convert JSON patches to Postcard.
-- [little_weirdo_generate_soundbanks.rs](https://github.com/littleweirdo-studio/little-weirdo/blob/main/examples/little_weirdo_generate_soundbanks.rs) — convert WAV waveforms and samples to raw soundbank files.
+- [little_weirdo_example.rs](https://github.com/littleweirdo-studio/little-weirdo/blob/main/examples/little_weirdo_example.rs): load waveforms and a patch, then render audio.
+- [little_weirdo_patch_tester.rs](https://github.com/littleweirdo-studio/little-weirdo/blob/main/examples/little_weirdo_patch_tester.rs): render bundled patches to WAV files and check for clipping.
+- [little_weirdo_json_to_postcard.rs](https://github.com/littleweirdo-studio/little-weirdo/blob/main/examples/little_weirdo_json_to_postcard.rs): convert JSON patches to Postcard.
+- [little_weirdo_generate_soundbanks.rs](https://github.com/littleweirdo-studio/little-weirdo/blob/main/examples/little_weirdo_generate_soundbanks.rs): convert WAV waveforms and samples to raw soundbank files.
 
 ## Patches
 
