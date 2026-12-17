@@ -10,3 +10,4 @@
 /*.json
 Cargo.lock
 .agents
+.opencode

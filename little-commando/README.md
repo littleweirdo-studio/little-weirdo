@@ -3,6 +3,8 @@
 Terminal synthesizer and MIDI monitor for [Little Weirdo](https://github.com/littleweirdo-studio/little-weirdo).
 The bundled waveforms, samples and patches are embedded in the binary.
 
+![Little Commando running in a terminal](../terminal_example.png)
+
 ## Install and run
 
 ### Download a prebuilt executable
@@ -59,8 +61,6 @@ publishes it. If publication fails after the draft is created, inspect and remov
 finish that draft before retrying; the workflow will not overwrite an existing release.
 ARM64 runners must be available to the repository. Releases with a prerelease version
 suffix are marked as prereleases.
-
-![Little Commando terminal UI](https://raw.githubusercontent.com/littleweirdo-studio/little-weirdo/main/terminal_example.png)
 
 ## Controls
 
