@@ -123,3 +123,51 @@ benchmark also measures production reload with and without a 128-entry cache.
 On the same host, production reload measured 3.48 ns without caching and
 3.35 ns with a warmed 128-entry cache for the repeated LFO sweep. This does not
 include cache initialization or represent whole-synth or embedded performance.
+
+## Filter hot-path optimization
+
+The internal filter now stores the active processing mode at reload time, uses
+a bounded multiply-shift helper inside the state-variable stage, and computes
+the high-pass subtraction only for high-pass and notch outputs. Debug assertions
+check the coefficient and state ranges, and tests verify the helper against
+`fixed_mul`. The resonance damping calculation is cached outside the optional
+coefficient cache, Q16 control scaling uses exact comparison and addition
+instead of integer division, and unchanged coefficient inputs skip
+recomputation. The LFO cutoff path updates only the cutoff instead of reloading
+the full configuration.
+
+The coefficient cache uses a bitmask for power-of-two capacities, drops the
+duplicated damping field from each entry, and now occupies 2,560 bytes for 128
+entries instead of 3,072 bytes. Shelf multiplication keeps the checked path for
+its wider Q30 range, with the `i128` fallback moved out of line.
+
+The new benchmark runs each filter kind and slope per sample, then measures a
+cutoff sweep with and without the cache and a shelf cutoff sweep. The table
+comes from baseline and updated bench binaries built from the same source tree
+and run alternately three times:
+
+```sh
+cargo bench --bench filter_benchmark -- --sample-size 30 --warm-up-time 0.3 --measurement-time 0.8 'filter reload|Low Db12|Low Db24|High Db12|High Db24|LowShelf Db24'
+```
+
+Host measurements on this machine were noisy, so the table reports the median
+of three alternating baseline and updated runs with identical settings. This is
+host throughput only, not an embedded measurement. The changes remove branchy
+checked multiplies from the per-sample path and integer divisions from the
+reload path, which matters more on targets without hardware 64-bit division or
+wide-multiply support.
+
+| Benchmark | Baseline median | Updated median |
+| --- | ---: | ---: |
+| Filter clock, Low 12 dB | 27.31 ns | 22.95 ns |
+| Filter clock, Low 24 dB | 53.04 ns | 33.11 ns |
+| Filter clock, High 12 dB | 52.50 ns | 25.59 ns |
+| Filter clock, High 24 dB | 50.44 ns | 33.36 ns |
+| Filter clock, LowShelf 24 dB | 51.55 ns | 40.62 ns |
+| Cutoff sweep without cache | 129.15 ns | 76.47 ns |
+| Cutoff sweep with 128-entry cache | 89.50 ns | 49.53 ns |
+| Shelf cutoff sweep | 121.09 ns | 108.70 ns |
+
+The benchmark includes one filter sample after each reload, so the sweep rows
+cover both coefficient update and processing. Measure on the embedded target
+before choosing cache capacity or relying on these ratios.

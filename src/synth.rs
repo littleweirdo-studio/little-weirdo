@@ -568,17 +568,12 @@ impl Synth {
             let lfo_filter = (i32::from(base) + i32::from(math::percentage(depth, offset)))
                 .clamp(0, i32::from(u16::MAX)) as u16;
             self.lfo_filter_cutoff = Some(lfo_filter);
-            if self.internal_filter_config.enabled
-                && self.filter.config.cutoff_frequency != lfo_filter
-            {
-                let mut config = self.internal_filter_config;
-                config.cutoff_frequency = lfo_filter;
-                self.filter.reload(config);
+            if self.internal_filter_config.enabled {
+                self.filter.set_cutoff(lfo_filter);
             }
-        } else if self.filter.config.cutoff_frequency
-            != self.internal_filter_config.cutoff_frequency
-        {
-            self.filter.reload(self.internal_filter_config);
+        } else {
+            self.filter
+                .set_cutoff(self.internal_filter_config.cutoff_frequency);
         }
     }
 

@@ -52,3 +52,7 @@ harness = false
 [[bench]]
 name = "filter_coefficient_benchmark"
 harness = false
+
+[[bench]]
+name = "filter_benchmark"
+harness = false
