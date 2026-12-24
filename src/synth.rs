@@ -362,6 +362,14 @@ impl Synth {
         voices
     }
 
+    /// Replaces the shared sample set, for loading samples on demand.
+    ///
+    /// Active sample players keep playing their previous samples until
+    /// [`Synth::load_patch`] rebuilds them from the new set.
+    pub fn set_samples(&mut self, samples: Arc<BoxedSamples>) {
+        self.samples = samples;
+    }
+
     ///
     /// Loads a synth patch into the LttL Weirdo Wavetable Synthesizer engine, configuring all necessary components.
     ///
