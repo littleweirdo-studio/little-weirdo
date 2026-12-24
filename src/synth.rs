@@ -437,6 +437,10 @@ impl Synth {
     /// # Returns
     /// An array containing the left and right channel samples.
     fn clock(&mut self) -> [i16; 2] {
+        self.clock_with_input(0)
+    }
+
+    fn clock_with_input(&mut self, input: i16) -> [i16; 2] {
         let mut voice_outputs = [0; AMOUNT_OF_VOICES];
         let mut envelope_outputs = [0; AMOUNT_OF_VOICES];
         let mut lfo_outputs = [0; AMOUNT_OF_VOICES / 2];
@@ -446,7 +450,9 @@ impl Synth {
         self.render_lfos(&mut lfo_outputs);
         self.apply_voice_lfo(&mut voice_outputs, &lfo_outputs);
 
-        let mono_sound = self.mix_voices(&voice_outputs, &envelope_outputs);
+        let mono_sound = self
+            .mix_voices(&voice_outputs, &envelope_outputs)
+            .saturating_add(input);
         self.apply_filter_lfo(&lfo_outputs);
         let mono_sound = self.apply_effects(mono_sound);
         self.pan(mono_sound, &lfo_outputs)
@@ -773,6 +779,14 @@ impl Synth {
         self.clock()
     }
 
+    /// Generates one stereo sample, mixing a mono input before the synth effects.
+    ///
+    /// The input shares the synth's effects, output gain and panning. The sum of
+    /// the input and voices saturates to the 16-bit sample range before effects.
+    pub fn clock_and_output_with_input(&mut self, input: i16) -> [i16; 2] {
+        self.clock_with_input(input)
+    }
+
     /// Check if the note is within the valid range (C0 to C8)
     /// Returns true if the note is outside the valid range
     fn range_safeguard(&mut self, note: u8) -> bool {
@@ -845,6 +859,44 @@ mod tests {
             "../examples/soundbank/synth/waveforms/src/000_sample.raw"
         )));
         Synth::new(44_100, 0, Arc::new(patches), Arc::new(waveforms))
+    }
+
+    #[test]
+    fn external_input_runs_through_overdrive_and_delay() {
+        let mut dry = tuning_synth(false);
+        let mut wet = tuning_synth(false);
+        wet.control().toggle_overdrive();
+        let mut delay = wet.delay.config;
+        delay.enabled = true;
+        delay.delay_time = 1;
+        delay.mix_percentage = 100;
+        delay.feedback = false;
+        wet.delay.reload(delay, wet.sample_rate);
+
+        let dry_sample = dry.clock_and_output_with_input(10_000);
+        let wet_sample = wet.clock_and_output_with_input(10_000);
+        assert_ne!(dry_sample, [0, 0]);
+        assert!(wet_sample[0].abs() < dry_sample[0].abs());
+        let mut heard_echo = false;
+        for _ in 0..50 {
+            assert_eq!(dry.clock_and_output_with_input(0), [0, 0]);
+            heard_echo |= wet.clock_and_output_with_input(0) != [0, 0];
+        }
+        assert!(heard_echo);
+    }
+
+    #[test]
+    fn zero_input_preserves_original_synth_output() {
+        let mut original = tuning_synth(false);
+        let mut with_input = tuning_synth(false);
+        original.note_on(60, 127);
+        with_input.note_on(60, 127);
+        for _ in 0..1000 {
+            assert_eq!(
+                original.clock_and_output(),
+                with_input.clock_and_output_with_input(0)
+            );
+        }
     }
 
     #[test]
