@@ -109,6 +109,8 @@ pub enum PatchError {
     Sample(SampleConfigError),
     /// A waveform index in the patch is not in the waveform bank.
     UnknownWaveform(u8),
+    /// A banked waveform reference is invalid or missing.
+    UnknownBankedWaveform { bank: u8, slot: u8 },
     /// A routing value points outside the available voices or LFOs.
     InvalidRouting,
     /// Glide is enabled with a rate of zero, which cannot be stepped.
@@ -168,6 +170,24 @@ pub struct Patch {
     /// Filter cutoff modulation depth as a percentage of the full LFO sweep.
     #[serde(default = "default_lfo_to_filter_amount")]
     pub lfo_to_filter_amount: u8,
+    /// Bank selections for voices, LFOs and FM waveforms.
+    #[serde(default, skip_serializing_if = "WaveformBanks::is_default")]
+    pub waveform_banks: WaveformBanks,
+}
+
+/// Waveform banks associated with the slot numbers stored in a patch.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WaveformBanks {
+    pub voices: [u8; AMOUNT_OF_VOICES],
+    pub lfos: [u8; AMOUNT_OF_VOICES / 2],
+    pub fm_carrier: u8,
+    pub fm_modulator: u8,
+}
+
+impl WaveformBanks {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 #[derive(Deserialize)]
@@ -208,6 +228,20 @@ struct LegacySourcePatch {
 struct LegacyLogPatch {
     base: LegacySourcePatch,
     logarithmic_envelopes: u8,
+}
+
+#[derive(Deserialize)]
+struct LegacyFilterAmountPatch {
+    base: LegacyLogPatch,
+    lfo_to_filter_amount: u8,
+}
+
+impl From<LegacyFilterAmountPatch> for Patch {
+    fn from(patch: LegacyFilterAmountPatch) -> Self {
+        let mut current = Self::from(patch.base);
+        current.lfo_to_filter_amount = patch.lfo_to_filter_amount;
+        current
+    }
 }
 
 impl From<LegacyReversePatch> for Patch {
@@ -257,6 +291,7 @@ impl From<LegacyPatch> for Patch {
             source: SoundSource::Oscillators,
             logarithmic_envelopes: 0,
             lfo_to_filter_amount: default_lfo_to_filter_amount(),
+            waveform_banks: WaveformBanks::default(),
         }
     }
 }
@@ -289,8 +324,12 @@ impl Patch {
             }
             SoundSource::Oscillators => {
                 self.validate_oscillators(waveforms)?;
-                for lfo in &self.lfos {
-                    Self::validate_waveform_index(lfo.soundbank_index, waveforms.len())?;
+                for (index, lfo) in self.lfos.iter().enumerate() {
+                    Self::validate_waveform_index(
+                        self.waveform_banks.lfos[index],
+                        lfo.soundbank_index,
+                        waveforms,
+                    )?;
                 }
             }
         }
@@ -323,8 +362,8 @@ impl Patch {
     }
 
     fn validate_oscillators(&self, waveforms: &BoxedWaveforms) -> Result<(), PatchError> {
-        let waveform_count = waveforms.len();
-        for voice in &self.voices {
+        for (voice_index, voice) in self.voices.iter().enumerate() {
+            let bank = self.waveform_banks.voices[voice_index];
             if voice.glide && voice.glide_rate == 0 {
                 return Err(PatchError::InvalidGlideRate);
             }
@@ -333,7 +372,7 @@ impl Patch {
             }
             // 255 is the legacy white-noise sentinel, not a waveform index.
             if voice.soundbank_index != 255 {
-                Self::validate_waveform_index(voice.soundbank_index, waveform_count)?;
+                Self::validate_waveform_index(bank, voice.soundbank_index, waveforms)?;
             }
             if voice.grains {
                 // 255 marks a silent/white-noise grain and is valid in the sequence.
@@ -343,30 +382,50 @@ impl Patch {
                     .copied()
                     .filter(|index| *index != 255)
                 {
-                    Self::validate_waveform_index(first, waveform_count)?;
+                    Self::validate_waveform_index(bank, first, waveforms)?;
                 }
                 if let Some(index) = voice
                     .grains_seq
                     .iter()
                     .copied()
-                    .find(|index| *index != 255 && usize::from(*index) >= waveform_count)
+                    .find(|index| {
+                        *index != 255
+                            && Self::validate_waveform_index(bank, *index, waveforms).is_err()
+                    })
                 {
-                    return Err(PatchError::UnknownWaveform(index));
+                    return Self::validate_waveform_index(bank, index, waveforms);
                 }
             }
         }
         if self.fm_config.enabled {
-            Self::validate_waveform_index(self.fm_config.carrier_waveform, waveform_count)?;
-            Self::validate_waveform_index(self.fm_config.modulator_waveform, waveform_count)?;
+            Self::validate_waveform_index(
+                self.waveform_banks.fm_carrier,
+                self.fm_config.carrier_waveform,
+                waveforms,
+            )?;
+            Self::validate_waveform_index(
+                self.waveform_banks.fm_modulator,
+                self.fm_config.modulator_waveform,
+                waveforms,
+            )?;
         }
         Ok(())
     }
 
-    fn validate_waveform_index(index: u8, waveform_count: usize) -> Result<(), PatchError> {
-        if usize::from(index) < waveform_count {
+    fn validate_waveform_index(
+        bank: u8,
+        index: u8,
+        waveforms: &BoxedWaveforms,
+    ) -> Result<(), PatchError> {
+        if bank < 5
+            && index < 100
+            && waveforms.get(u16::from(bank) * 100 + u16::from(index)).is_some()
+        {
             Ok(())
-        } else {
+        } else if bank == 0 {
             Err(PatchError::UnknownWaveform(index))
+        } else {
+            Err(PatchError::UnknownBankedWaveform { bank, slot: index })
         }
     }
 
@@ -401,6 +460,9 @@ impl Patch {
     pub fn from_postcard(bytes: &[u8]) -> Result<Self, postcard::Error> {
         match postcard::from_bytes(bytes) {
             Err(error @ postcard::Error::DeserializeUnexpectedEnd) => {
+                if let Ok((patch, [])) = postcard::take_from_bytes::<LegacyFilterAmountPatch>(bytes) {
+                    return Ok(patch.into());
+                }
                 if let Ok((patch, [])) = postcard::take_from_bytes::<LegacyLogPatch>(bytes) {
                     return Ok(patch.into());
                 }

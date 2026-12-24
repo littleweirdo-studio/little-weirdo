@@ -2,7 +2,7 @@ extern crate alloc;
 use alloc::{sync::Arc, vec::Vec};
 use serde::{Deserialize, Serialize};
 
-use crate::synth::{data::frequencies::MIDI2FREQ, Clockable};
+use crate::synth::{Clockable, data::frequencies::MIDI2FREQ};
 
 const SAMPLE_POSITION_SCALE: u64 = 1 << 32;
 
@@ -104,6 +104,23 @@ impl BoxedSamples {
         self.data.push(sample);
     }
 
+    /// Inserts a sample at an explicit index, retaining empty slots.
+    pub fn insert(&mut self, index: u8, sample: BoxedSample) -> bool {
+        let index = usize::from(index);
+        if sample.data.is_empty() {
+            return false;
+        }
+        if index >= self.data.len() {
+            self.data
+                .resize_with(index + 1, || BoxedSample::new(Vec::new()));
+        }
+        if !self.data[index].data.is_empty() {
+            return false;
+        }
+        self.data[index] = sample;
+        true
+    }
+
     /// Number of samples in the collection.
     pub fn len(&self) -> usize {
         self.data.len()
@@ -111,11 +128,13 @@ impl BoxedSamples {
 
     /// Whether the collection holds no samples.
     pub fn is_empty(&self) -> bool {
-        self.data.is_empty()
+        self.data.iter().all(|sample| sample.data.is_empty())
     }
 
     fn get(&self, index: u8) -> Option<&BoxedSample> {
-        self.data.get(index as usize)
+        self.data
+            .get(index as usize)
+            .filter(|sample| !sample.data.is_empty())
     }
 }
 
@@ -288,14 +307,16 @@ impl SampleVoice {
 
     /// Selects a note for playback and returns whether it can be played.
     ///
-    /// In drum mode, the note selects sample `note - DRUM_BASE_NOTE`; notes
-    /// without a sample are rejected. Otherwise, the note's frequency updates
+    /// In drum mode, the note selects a slot in the configured sample's bank;
+    /// notes without a sample are rejected. Otherwise, the note's frequency updates
     /// the playback increment relative to `base_key` and the playback position
     /// is reset.
     pub fn set_note(&mut self, note: u8) -> bool {
         if self.config.is_drums {
             let Some(id) = note
                 .checked_sub(DRUM_BASE_NOTE)
+                .and_then(|slot| (self.config.sample_id / 100 * 100).checked_add(slot))
+                .filter(|id| *id / 100 == self.config.sample_id / 100)
                 .filter(|id| (*id as usize) < self.sampler.data.len())
             else {
                 return false;
@@ -370,6 +391,28 @@ impl SampleVoice {
 mod tests {
     use super::*;
     use alloc::vec;
+
+    #[test]
+    fn drum_notes_select_slots_in_the_configured_bank() {
+        let mut samples = BoxedSamples::new();
+        assert!(samples.insert(0, BoxedSample::new(vec![1, 0, 1, 0])));
+        assert!(samples.insert(100, BoxedSample::new(vec![2, 0, 2, 0])));
+        assert!(samples.insert(101, BoxedSample::new(vec![3, 0, 3, 0])));
+        let config = SampleVoiceConfig {
+            sample_id: 100,
+            is_drums: true,
+            loop_start: 0,
+            loop_end: 0,
+            one_shot: true,
+            base_key: 60,
+        };
+        let mut voice = SampleVoice::new(config, Arc::new(samples)).unwrap();
+        assert!(voice.set_note(DRUM_BASE_NOTE));
+        assert_eq!(voice.sample_id, 100);
+        assert!(voice.set_note(DRUM_BASE_NOTE + 1));
+        assert_eq!(voice.sample_id, 101);
+        assert!(!voice.set_note(DRUM_BASE_NOTE + 2));
+    }
 
     #[test]
     fn sample_voice_plays_at_the_pitch_ratio_from_midi_frequencies() {

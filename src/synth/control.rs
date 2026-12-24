@@ -147,6 +147,18 @@ impl<'a> SynthControl<'a> {
                 },
             ),
             lfo_to_filter_amount: self.synth.router.lfo_filter_amount,
+            waveform_banks: super::patch::WaveformBanks {
+                voices: core::array::from_fn(|i| {
+                    if self.synth.fm_config.enabled {
+                        self.synth.non_fm_waveform_banks[i]
+                    } else {
+                        self.synth.voices[i].waveform_bank()
+                    }
+                }),
+                lfos: core::array::from_fn(|i| self.synth.lfo[i].waveform_bank()),
+                fm_carrier: self.synth.fm_carrier_waveform_bank,
+                fm_modulator: self.synth.fm_modulator_waveform_bank,
+            },
             reversed_envelopes: self
                 .synth
                 .envelops

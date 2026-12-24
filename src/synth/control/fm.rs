@@ -24,9 +24,11 @@ impl SynthControl<'_> {
         if self.synth.fm_config.enabled == enabled {
             return true;
         }
-        let voices = self.get_current_patch().voices;
+        let patch = self.get_current_patch();
+        let voices = patch.voices;
         self.synth.all_note_off();
         self.synth.non_fm_voices = voices;
+        self.synth.non_fm_waveform_banks = patch.waveform_banks.voices;
         self.synth.fm_config.enabled = enabled;
         if enabled {
             self.synth.mode = SynthMode::QuadPoly;
@@ -40,6 +42,15 @@ impl SynthControl<'_> {
                 voices[index]
             };
             voice.reload(config);
+            voice.set_waveform_bank(if enabled {
+                if index % 2 == 1 {
+                    self.synth.fm_modulator_waveform_bank
+                } else {
+                    self.synth.fm_carrier_waveform_bank
+                }
+            } else {
+                self.synth.non_fm_waveform_banks[index]
+            });
         }
         if !enabled {
             self.split_envelope_routes();
@@ -52,15 +63,16 @@ impl SynthControl<'_> {
             return;
         }
 
-        let waveform_count = self.synth.waveform_count.min(u8::MAX as usize + 1);
-        let current = self.synth.fm_config.modulator_waveform as usize % waveform_count;
-        self.synth.fm_config.modulator_waveform = if clockwise {
-            ((current + 1) % waveform_count) as u8
-        } else {
-            ((current + waveform_count - 1) % waveform_count) as u8
+        let current = u16::from(self.synth.fm_modulator_waveform_bank) * 100
+            + u16::from(self.synth.fm_config.modulator_waveform);
+        let Some(next) = self.synth.waveforms.step(current, clockwise).filter(|index| *index < 500) else {
+            return;
         };
+        self.synth.fm_modulator_waveform_bank = (next / 100) as u8;
+        self.synth.fm_config.modulator_waveform = (next % 100) as u8;
 
         for index in (1..self.synth.voices.len()).step_by(2) {
+            self.synth.voices[index].set_waveform_bank(self.synth.fm_modulator_waveform_bank);
             self.synth.voices[index].change_waveform(self.synth.fm_config.modulator_waveform);
         }
     }
@@ -74,15 +86,16 @@ impl SynthControl<'_> {
             return;
         }
 
-        let waveform_count = self.synth.waveform_count.min(u8::MAX as usize + 1);
-        let current = self.synth.fm_config.carrier_waveform as usize % waveform_count;
-        self.synth.fm_config.carrier_waveform = if clockwise {
-            ((current + 1) % waveform_count) as u8
-        } else {
-            ((current + waveform_count - 1) % waveform_count) as u8
+        let current = u16::from(self.synth.fm_carrier_waveform_bank) * 100
+            + u16::from(self.synth.fm_config.carrier_waveform);
+        let Some(next) = self.synth.waveforms.step(current, clockwise).filter(|index| *index < 500) else {
+            return;
         };
+        self.synth.fm_carrier_waveform_bank = (next / 100) as u8;
+        self.synth.fm_config.carrier_waveform = (next % 100) as u8;
 
         for index in (0..self.synth.voices.len()).step_by(2) {
+            self.synth.voices[index].set_waveform_bank(self.synth.fm_carrier_waveform_bank);
             self.synth.voices[index].change_waveform(self.synth.fm_config.carrier_waveform);
         }
     }

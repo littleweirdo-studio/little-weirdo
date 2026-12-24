@@ -95,6 +95,9 @@ pub struct Synth {
     patches: Arc<BoxedPatches>,
     waveform_count: usize,
     waveforms: Arc<BoxedWaveforms>,
+    non_fm_waveform_banks: [u8; AMOUNT_OF_VOICES],
+    fm_carrier_waveform_bank: u8,
+    fm_modulator_waveform_bank: u8,
     patch_name: alloc::string::String,
 }
 
@@ -212,6 +215,9 @@ impl Synth {
             } else {
                 patch.synth_config.mode
             },
+            non_fm_waveform_banks: patch.waveform_banks.voices,
+            fm_carrier_waveform_bank: patch.waveform_banks.fm_carrier,
+            fm_modulator_waveform_bank: patch.waveform_banks.fm_modulator,
             patches,
             waveform_count: waveforms.len(),
             waveforms,
@@ -271,12 +277,23 @@ impl Synth {
                 } else {
                     patch.voices[i]
                 };
-                waveform_oscillator::WaveformOscillator::new_with_seed(
+                let mut voice = waveform_oscillator::WaveformOscillator::new_with_seed(
                     config,
                     sample_rate,
                     Arc::clone(&waveforms),
                     23702372039u64.wrapping_add(i as u64),
-                )
+                );
+                let bank = if patch.fm_config.enabled {
+                    if i % 2 == 1 {
+                        patch.waveform_banks.fm_modulator
+                    } else {
+                        patch.waveform_banks.fm_carrier
+                    }
+                } else {
+                    patch.waveform_banks.voices[i]
+                };
+                voice.set_waveform_bank(bank);
+                voice
             });
         voices
     }
@@ -328,11 +345,13 @@ impl Synth {
     ) -> [waveform_oscillator::WaveformOscillator; AMOUNT_OF_VOICES / 2] {
         let voices: [waveform_oscillator::WaveformOscillator; AMOUNT_OF_VOICES / 2] =
             array_init::array_init(|i: usize| {
-                waveform_oscillator::WaveformOscillator::new_lfo(
+                let mut lfo = waveform_oscillator::WaveformOscillator::new_lfo(
                     patch.lfos[i],
                     sample_rate,
                     Arc::clone(&wavetables),
-                )
+                );
+                lfo.set_waveform_bank(patch.waveform_banks.lfos[i]);
+                lfo
             });
         voices
     }
@@ -368,6 +387,9 @@ impl Synth {
         };
         self.fm_config = patch.fm_config;
         self.non_fm_voices = patch.voices;
+        self.non_fm_waveform_banks = patch.waveform_banks.voices;
+        self.fm_carrier_waveform_bank = patch.waveform_banks.fm_carrier;
+        self.fm_modulator_waveform_bank = patch.waveform_banks.fm_modulator;
         self.external_filter = patch.external_filter;
         self.digital_gain = patch.digital_gain;
         self.lfo_filter_cutoff = None;
@@ -386,6 +408,15 @@ impl Synth {
                 patch.voices[i]
             };
             self.voices[i].reload(config);
+            self.voices[i].set_waveform_bank(if patch.fm_config.enabled {
+                if i % 2 == 1 {
+                    patch.waveform_banks.fm_modulator
+                } else {
+                    patch.waveform_banks.fm_carrier
+                }
+            } else {
+                patch.waveform_banks.voices[i]
+            });
             self.envelops[i].reload(patch.envelops[i]);
             self.envelops[i].reversed = patch.reversed_envelopes & (1 << i) != 0;
             self.envelops[i].set_curve(if patch.logarithmic_envelopes & (1 << i) != 0 {
@@ -396,6 +427,7 @@ impl Synth {
         }
         for i in 0..self.lfo.len() {
             self.lfo[i].reload_lfo(patch.lfos[i]);
+            self.lfo[i].set_waveform_bank(patch.waveform_banks.lfos[i]);
         }
 
         self.router.reload(patch.routering_config);

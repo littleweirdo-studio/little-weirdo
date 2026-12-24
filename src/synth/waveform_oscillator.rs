@@ -2,7 +2,6 @@
 
 use crate::synth::data::waveforms::BoxedWaveforms;
 
-use super::data::waveforms::Waveforms;
 use super::math::percentage;
 use super::noise::{NoiseGenerator, NoiseKind};
 use super::Clockable;
@@ -94,6 +93,7 @@ pub struct WaveformOscillator {
 
     /// Waveform pointer, points to the grain being selected
     waveform_pointer: u8,
+    waveform_bank: u8,
 
     grain_selector: u8,
 
@@ -112,7 +112,7 @@ impl Clockable for WaveformOscillator {
         let output = match noise_kind {
             NoiseKind::None => self
                 .waveforms
-                .get_waveform_reference(self.waveform_pointer)
+                .get(u16::from(self.waveform_bank) * 100 + u16::from(self.waveform_pointer))
                 .and_then(|waveform| {
                     let index = ((self.phase as u64 * waveform.len() as u64) >> 32) as usize;
                     waveform.get(index).copied()
@@ -211,6 +211,7 @@ impl WaveformOscillator {
             enabled: true,
             waveforms,
             waveform_pointer: config.soundbank_index,
+            waveform_bank: 0,
             grain_selector: 0,
             lfo_time: 0,
         };
@@ -267,6 +268,14 @@ impl WaveformOscillator {
     pub fn change_waveform(&mut self, soundbank_index: u8) {
         self.config.soundbank_index = soundbank_index;
         self.waveform_pointer = soundbank_index;
+    }
+
+    pub fn waveform_bank(&self) -> u8 {
+        self.waveform_bank
+    }
+
+    pub fn set_waveform_bank(&mut self, bank: u8) {
+        self.waveform_bank = bank;
     }
 
     pub fn reload_lfo(&mut self, config: WaveformLFOConfig) {

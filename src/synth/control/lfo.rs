@@ -11,6 +11,20 @@ impl SynthControl<'_> {
         lfo.reload_lfo(config);
     }
 
+    /// Change an LFO waveform using a bank and slot.
+    pub fn change_lfo_banked(&mut self, id: u8, bank: u8, slot: u8, timing: u16) -> bool {
+        if usize::from(id) >= self.synth.lfo.len()
+            || bank >= 5
+            || slot >= 100
+            || self.synth.waveforms.get(u16::from(bank) * 100 + u16::from(slot)).is_none()
+        {
+            return false;
+        }
+        self.change_lfo(id, slot, timing);
+        self.synth.lfo[usize::from(id)].set_waveform_bank(bank);
+        true
+    }
+
     pub fn change_lfo_routing(&mut self, lfo_filter: i8, lfo_freq: i8, lfo_freq_amount: u16) {
         let mut routing = self.synth.router.config;
         routing.lfo_to_filter = lfo_filter;
