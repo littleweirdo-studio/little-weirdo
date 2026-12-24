@@ -3,6 +3,7 @@ extern crate alloc;
 use alloc::string::String;
 
 use crate::effects::{delay::DelayConfiguration, flanger::FlangerConfiguration};
+use crate::effects::noise_gate::NoiseGateConfiguration;
 
 use super::effects::bitcrunch::BitcrunchConfiguration;
 use super::sample_voice::{BoxedSamples, SampleConfigError, SampleVoiceConfig};
@@ -119,6 +120,8 @@ pub enum PatchError {
     InvalidOverdriveThreshold,
     /// The filter LFO depth must be a percentage from 0 to 100.
     InvalidLfoFilterAmount,
+    /// Noise-gate threshold must be 0..=90 dB in 3 dB steps.
+    InvalidNoiseGateThreshold,
 }
 
 impl From<SampleConfigError> for PatchError {
@@ -132,7 +135,7 @@ pub struct SynthConfiguration {
     pub mode: SynthMode,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct Patch {
     pub name: String,
     pub voices: [WaveformOscillatorConfig; AMOUNT_OF_VOICES],
@@ -171,8 +174,11 @@ pub struct Patch {
     #[serde(default = "default_lfo_to_filter_amount")]
     pub lfo_to_filter_amount: u8,
     /// Bank selections for voices, LFOs and FM waveforms.
-    #[serde(default, skip_serializing_if = "WaveformBanks::is_default")]
+    #[serde(default)]
     pub waveform_banks: WaveformBanks,
+    /// Independent input and synth noise-gate settings.
+    #[serde(default)]
+    pub noise_gate: NoiseGateConfiguration,
 }
 
 /// Waveform banks associated with the slot numbers stored in a patch.
@@ -184,9 +190,44 @@ pub struct WaveformBanks {
     pub fm_modulator: u8,
 }
 
-impl WaveformBanks {
-    fn is_default(&self) -> bool {
-        *self == Self::default()
+impl Serialize for Patch {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        // Postcard fields are positional: the banks must precede any gate data.
+        // Keep the historical short encoding when both extensions are default.
+        let gate_present = self.noise_gate != NoiseGateConfiguration::default();
+        let banks_present = self.waveform_banks != WaveformBanks::default() || gate_present;
+        let mut state = serializer.serialize_struct(
+            "Patch",
+            20 + usize::from(banks_present) + usize::from(gate_present),
+        )?;
+        state.serialize_field("name", &self.name)?;
+        state.serialize_field("voices", &self.voices)?;
+        state.serialize_field("envelops", &self.envelops)?;
+        state.serialize_field("lfos", &self.lfos)?;
+        state.serialize_field("filter_config", &self.filter_config)?;
+        state.serialize_field("mixer_config", &self.mixer_config)?;
+        state.serialize_field("overdrive_config", &self.overdrive_config)?;
+        state.serialize_field("bitcrunch_config", &self.bitcrunch_config)?;
+        state.serialize_field("delay_config", &self.delay_config)?;
+        state.serialize_field("routering_config", &self.routering_config)?;
+        state.serialize_field("synth_config", &self.synth_config)?;
+        state.serialize_field("flanger_config", &self.flanger_config)?;
+        state.serialize_field("fm_config", &self.fm_config)?;
+        state.serialize_field("external_filter", &self.external_filter)?;
+        state.serialize_field("digital_gain", &self.digital_gain)?;
+        state.serialize_field("external_filter_config", &self.external_filter_config)?;
+        state.serialize_field("reversed_envelopes", &self.reversed_envelopes)?;
+        state.serialize_field("source", &self.source)?;
+        state.serialize_field("logarithmic_envelopes", &self.logarithmic_envelopes)?;
+        state.serialize_field("lfo_to_filter_amount", &self.lfo_to_filter_amount)?;
+        if banks_present {
+            state.serialize_field("waveform_banks", &self.waveform_banks)?;
+        }
+        if gate_present {
+            state.serialize_field("noise_gate", &self.noise_gate)?;
+        }
+        state.end()
     }
 }
 
@@ -234,6 +275,20 @@ struct LegacyLogPatch {
 struct LegacyFilterAmountPatch {
     base: LegacyLogPatch,
     lfo_to_filter_amount: u8,
+}
+
+#[derive(Deserialize)]
+struct LegacyWaveformPatch {
+    base: LegacyFilterAmountPatch,
+    waveform_banks: WaveformBanks,
+}
+
+impl From<LegacyWaveformPatch> for Patch {
+    fn from(patch: LegacyWaveformPatch) -> Self {
+        let mut current = Self::from(patch.base);
+        current.waveform_banks = patch.waveform_banks;
+        current
+    }
 }
 
 impl From<LegacyFilterAmountPatch> for Patch {
@@ -292,6 +347,7 @@ impl From<LegacyPatch> for Patch {
             logarithmic_envelopes: 0,
             lfo_to_filter_amount: default_lfo_to_filter_amount(),
             waveform_banks: WaveformBanks::default(),
+            noise_gate: NoiseGateConfiguration::default(),
         }
     }
 }
@@ -314,6 +370,9 @@ impl Patch {
         self.validate_routing()?;
         if self.overdrive_config.threshold > i16::MAX as u16 {
             return Err(PatchError::InvalidOverdriveThreshold);
+        }
+        if self.noise_gate.threshold_db > 90 || self.noise_gate.threshold_db % 3 != 0 {
+            return Err(PatchError::InvalidNoiseGateThreshold);
         }
         match self.source {
             SoundSource::Samples(config) => {
@@ -460,6 +519,9 @@ impl Patch {
     pub fn from_postcard(bytes: &[u8]) -> Result<Self, postcard::Error> {
         match postcard::from_bytes(bytes) {
             Err(error @ postcard::Error::DeserializeUnexpectedEnd) => {
+                if let Ok((patch, [])) = postcard::take_from_bytes::<LegacyWaveformPatch>(bytes) {
+                    return Ok(patch.into());
+                }
                 if let Ok((patch, [])) = postcard::take_from_bytes::<LegacyFilterAmountPatch>(bytes) {
                     return Ok(patch.into());
                 }

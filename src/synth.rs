@@ -47,6 +47,9 @@ const FILTER_LFO_FULL_DEPTH: i16 = 10_000;
 /// Main synthesizer struct that handles audio generation
 pub struct Synth {
     sample_rate: u16,
+    noise_gate_config: crate::effects::noise_gate::NoiseGateConfiguration,
+    input_gate: crate::effects::noise_gate::NoiseGate,
+    synth_gate: crate::effects::noise_gate::NoiseGate,
     /// Array of waveform oscillators for generating sounds
     voices: [waveform_oscillator::WaveformOscillator; AMOUNT_OF_VOICES],
     /// Sample players; `Some` only while the active patch uses a sample source.
@@ -187,6 +190,9 @@ impl Synth {
         let mut synth = Self {
             patch_name: patch.name.clone(),
             sample_rate,
+            noise_gate_config: patch.noise_gate,
+            input_gate: crate::effects::noise_gate::NoiseGate::new(sample_rate),
+            synth_gate: crate::effects::noise_gate::NoiseGate::new(sample_rate),
             voices: Synth::init_voices(sample_rate, patch, Arc::clone(&waveforms)),
             sample_voices,
             samples,
@@ -392,6 +398,9 @@ impl Synth {
         self.fm_modulator_waveform_bank = patch.waveform_banks.fm_modulator;
         self.external_filter = patch.external_filter;
         self.digital_gain = patch.digital_gain;
+        self.noise_gate_config = patch.noise_gate;
+        self.input_gate.reset();
+        self.synth_gate.reset();
         self.lfo_filter_cutoff = None;
         let (internal_filter, external_filter) = patch.filter_configs();
         self.internal_filter_config = internal_filter;
@@ -482,9 +491,13 @@ impl Synth {
         self.render_lfos(&mut lfo_outputs);
         self.apply_voice_lfo(&mut voice_outputs, &lfo_outputs);
 
-        let mono_sound = self
-            .mix_voices(&voice_outputs, &envelope_outputs)
-            .saturating_add(input);
+        let voice = self.mix_voices(&voice_outputs, &envelope_outputs);
+        let voice = self.synth_gate.process(
+            [voice, voice],
+            self.noise_gate_config.synth_enabled,
+            self.noise_gate_config.threshold_db,
+        )[0];
+        let mono_sound = voice.saturating_add(input);
         self.apply_filter_lfo(&lfo_outputs);
         let mono_sound = self.apply_effects(mono_sound);
         self.pan(mono_sound, &lfo_outputs)
@@ -809,6 +822,20 @@ impl Synth {
     ///
     pub fn clock_and_output(&mut self) -> [i16; 2] {
         self.clock()
+    }
+
+    /// Gate the stereo input before either dry mixing or shared effects.
+    pub fn gate_input(&mut self, input: [i16; 2]) -> [i16; 2] {
+        self.input_gate.process(
+            input,
+            self.noise_gate_config.input_enabled,
+            self.noise_gate_config.threshold_db,
+        )
+    }
+
+    /// Reset input detector state after the input stream changes.
+    pub fn reset_input_gate(&mut self) {
+        self.input_gate.reset();
     }
 
     /// Generates one stereo sample, mixing a mono input before the synth effects.

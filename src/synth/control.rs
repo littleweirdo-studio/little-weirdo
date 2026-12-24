@@ -127,6 +127,7 @@ impl<'a> SynthControl<'a> {
             mixer_config: self.synth.mixer.config,
             overdrive_config: self.synth.overdrive.config,
             bitcrunch_config: self.synth.bitcrunch.config,
+            noise_gate: self.synth.noise_gate_config,
             delay_config: self.synth.delay.config,
             routering_config: self.synth.router.config,
             synth_config: SynthConfiguration {
