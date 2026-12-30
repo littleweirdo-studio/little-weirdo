@@ -83,28 +83,6 @@ complete runnable version is in
 Samples can be swapped at runtime with `Synth::set_samples`; the next `load_patch` rebuilds
 the sample players from the new set.
 
-## External input and noise gates
-
-With the `synth` from the quick start, mix a mono input through the effects, output gain
-and panning, and optionally gate the stereo input first:
-
-```rust
-synth.control().set_noise_gate_settings(
-    little_weirdo::effects::noise_gate::NoiseGateConfiguration {
-        input_enabled: true,
-        synth_enabled: false,
-        threshold_db: 48,
-    },
-);
-
-let gated = synth.gate_input([1_000, -1_000]);
-let mono_input = gated[0] / 2 + gated[1] / 2;
-let sample: [i16; 2] = synth.clock_and_output_with_input(mono_input);
-```
-
-Patches carry the same gate settings in the `noise_gate` field, and `synth_enabled` gates
-the voices before the shared effects.
-
 ## Little Commando
 
 [Little Commando](https://github.com/littleweirdo-studio/little-weirdo/blob/main/little-commando/README.md)
