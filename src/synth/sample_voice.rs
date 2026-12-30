@@ -2,7 +2,7 @@ extern crate alloc;
 use alloc::{sync::Arc, vec::Vec};
 use serde::{Deserialize, Serialize};
 
-use crate::synth::{Clockable, data::frequencies::MIDI2FREQ};
+use crate::synth::{data::frequencies::MIDI2FREQ, Clockable};
 
 const SAMPLE_POSITION_SCALE: u64 = 1 << 32;
 

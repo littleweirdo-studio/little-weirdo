@@ -1155,7 +1155,7 @@ mod tests {
         }
         let mut buffer = [0; 512];
         let bytes = postcard::to_slice(&saved, &mut buffer).unwrap();
-        let restored: Patch = postcard::from_bytes(bytes).unwrap();
+        let restored = Patch::from_postcard(bytes).unwrap();
         assert!(synth.control().replace_stored_patch(0, restored));
         synth.note_off(24);
         synth.load_patch(0).unwrap();

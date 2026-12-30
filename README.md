@@ -20,10 +20,11 @@ A `no_std` wavetable and sample synthesizer library for embedded devices.
 - Eight oscillator voices allocated across 1, 2, 4, or 8 simultaneous notes
 - Wavetable oscillators for additive, subtractive, and granular-style waveforms, with grain sequencing, noise, glide, and pitch detune
 - Two-operator FM synthesis
-- 16-bit PCM sample playback with pitch tracking, loop points, one-shot playback, and note-mapped drum samples
+- 16-bit PCM sample playback with pitch tracking, loop points, one-shot playback, note-mapped drum samples, and samples swapped in on demand
+- Banked waveform and sample slots for voices, LFOs, FM operators, and drum kits
 - Eight ADSR envelopes with reversible output and linear or logarithmic curves; four LFOs route to voice levels, pitch, filter cutoff, and stereo balance
 - Overdrive, bitcrunch, delay, and flanger effects, plus low-, high-, band-, notch-, and shelf filters with 12 or 24 dB slopes
-- Per-voice and main output gain, stereo balance, and live parameter control through `SynthControl`
+- Independent input and synth noise gates, external mono input mixing through the effects chain, per-voice and main output gain, stereo balance, and live parameter control through `SynthControl`
 - JSON patches for editing and compact Postcard patches, with backward-compatible loading through `Patch::from_postcard`
 - Separate sample-rate-driven 16-step sequencer with 10 note lanes
 
@@ -79,6 +80,31 @@ complete runnable version is in
 [examples/little_weirdo_example.rs](https://github.com/littleweirdo-studio/little-weirdo/blob/main/examples/little_weirdo_example.rs):
 `cargo run --example little_weirdo_example`.
 
+Samples can be swapped at runtime with `Synth::set_samples`; the next `load_patch` rebuilds
+the sample players from the new set.
+
+## External input and noise gates
+
+With the `synth` from the quick start, mix a mono input through the effects, output gain
+and panning, and optionally gate the stereo input first:
+
+```rust
+synth.control().set_noise_gate_settings(
+    little_weirdo::effects::noise_gate::NoiseGateConfiguration {
+        input_enabled: true,
+        synth_enabled: false,
+        threshold_db: 48,
+    },
+);
+
+let gated = synth.gate_input([1_000, -1_000]);
+let mono_input = gated[0] / 2 + gated[1] / 2;
+let sample: [i16; 2] = synth.clock_and_output_with_input(mono_input);
+```
+
+Patches carry the same gate settings in the `noise_gate` field, and `synth_enabled` gates
+the voices before the shared effects.
+
 ## Little Commando
 
 [Little Commando](https://github.com/littleweirdo-studio/little-weirdo/blob/main/little-commando/README.md)
@@ -105,9 +131,9 @@ From a repository checkout, use `cargo run -p little-commando` instead.
 ## Patches
 
 Patches describe voices, envelopes, LFOs, filters, effects, mixer and routing. Use JSON
-for development and Postcard for embedded targets. Load patches from current or older
-formats with `Patch::from_postcard`; direct `postcard::from_bytes::<Patch>` is only safe
-for patches written by the same format version.
+for development and Postcard for embedded targets. Load saved Postcard patches with
+`Patch::from_postcard`, which accepts current and older layouts; direct
+`postcard::from_bytes::<Patch>` only reads the full current layout.
 
 - [Patch format](https://github.com/littleweirdo-studio/little-weirdo/blob/main/docs/patch.adoc)
 - [Example patches](https://github.com/littleweirdo-studio/little-weirdo/blob/main/examples/soundbank/synth/patches/original)

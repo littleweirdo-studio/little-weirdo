@@ -2,8 +2,8 @@
 extern crate alloc;
 use alloc::string::String;
 
-use crate::effects::{delay::DelayConfiguration, flanger::FlangerConfiguration};
 use crate::effects::noise_gate::NoiseGateConfiguration;
+use crate::effects::{delay::DelayConfiguration, flanger::FlangerConfiguration};
 
 use super::effects::bitcrunch::BitcrunchConfiguration;
 use super::sample_voice::{BoxedSamples, SampleConfigError, SampleVoiceConfig};
@@ -371,7 +371,7 @@ impl Patch {
         if self.overdrive_config.threshold > i16::MAX as u16 {
             return Err(PatchError::InvalidOverdriveThreshold);
         }
-        if self.noise_gate.threshold_db > 90 || self.noise_gate.threshold_db % 3 != 0 {
+        if self.noise_gate.threshold_db > 90 || !self.noise_gate.threshold_db.is_multiple_of(3) {
             return Err(PatchError::InvalidNoiseGateThreshold);
         }
         match self.source {
@@ -443,15 +443,9 @@ impl Patch {
                 {
                     Self::validate_waveform_index(bank, first, waveforms)?;
                 }
-                if let Some(index) = voice
-                    .grains_seq
-                    .iter()
-                    .copied()
-                    .find(|index| {
-                        *index != 255
-                            && Self::validate_waveform_index(bank, *index, waveforms).is_err()
-                    })
-                {
+                if let Some(index) = voice.grains_seq.iter().copied().find(|index| {
+                    *index != 255 && Self::validate_waveform_index(bank, *index, waveforms).is_err()
+                }) {
                     return Self::validate_waveform_index(bank, index, waveforms);
                 }
             }
@@ -478,7 +472,9 @@ impl Patch {
     ) -> Result<(), PatchError> {
         if bank < 5
             && index < 100
-            && waveforms.get(u16::from(bank) * 100 + u16::from(index)).is_some()
+            && waveforms
+                .get(u16::from(bank) * 100 + u16::from(index))
+                .is_some()
         {
             Ok(())
         } else if bank == 0 {
@@ -522,7 +518,8 @@ impl Patch {
                 if let Ok((patch, [])) = postcard::take_from_bytes::<LegacyWaveformPatch>(bytes) {
                     return Ok(patch.into());
                 }
-                if let Ok((patch, [])) = postcard::take_from_bytes::<LegacyFilterAmountPatch>(bytes) {
+                if let Ok((patch, [])) = postcard::take_from_bytes::<LegacyFilterAmountPatch>(bytes)
+                {
                     return Ok(patch.into());
                 }
                 if let Ok((patch, [])) = postcard::take_from_bytes::<LegacyLogPatch>(bytes) {

@@ -1,7 +1,7 @@
 //! Voice waveform, noise, detune, gain and glide controls.
 
 use super::{SynthControl, VoiceGroup};
-use crate::synth::{AMOUNT_OF_VOICES, noise::NoiseKind};
+use crate::synth::{noise::NoiseKind, AMOUNT_OF_VOICES};
 
 impl SynthControl<'_> {
     /// Find the next populated waveform slot across all banks.
@@ -34,12 +34,12 @@ impl SynthControl<'_> {
             }
             return true;
         }
-        for i in 0..AMOUNT_OF_VOICES {
+        for (i, voice) in self.synth.voices.iter_mut().enumerate() {
             if group.contains(i) {
-                let mut config = self.synth.voices[i].config;
+                let mut config = voice.config;
                 config.soundbank_index = voice_id;
-                self.synth.voices[i].reload(config);
-                self.synth.voices[i].set_waveform_bank(0);
+                voice.reload(config);
+                voice.set_waveform_bank(0);
             }
         }
         true

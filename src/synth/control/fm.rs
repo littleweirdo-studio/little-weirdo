@@ -65,7 +65,12 @@ impl SynthControl<'_> {
 
         let current = u16::from(self.synth.fm_modulator_waveform_bank) * 100
             + u16::from(self.synth.fm_config.modulator_waveform);
-        let Some(next) = self.synth.waveforms.step(current, clockwise).filter(|index| *index < 500) else {
+        let Some(next) = self
+            .synth
+            .waveforms
+            .step(current, clockwise)
+            .filter(|index| *index < 500)
+        else {
             return;
         };
         self.synth.fm_modulator_waveform_bank = (next / 100) as u8;
@@ -88,7 +93,12 @@ impl SynthControl<'_> {
 
         let current = u16::from(self.synth.fm_carrier_waveform_bank) * 100
             + u16::from(self.synth.fm_config.carrier_waveform);
-        let Some(next) = self.synth.waveforms.step(current, clockwise).filter(|index| *index < 500) else {
+        let Some(next) = self
+            .synth
+            .waveforms
+            .step(current, clockwise)
+            .filter(|index| *index < 500)
+        else {
             return;
         };
         self.synth.fm_carrier_waveform_bank = (next / 100) as u8;

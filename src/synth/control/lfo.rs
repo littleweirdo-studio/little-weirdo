@@ -16,7 +16,11 @@ impl SynthControl<'_> {
         if usize::from(id) >= self.synth.lfo.len()
             || bank >= 5
             || slot >= 100
-            || self.synth.waveforms.get(u16::from(bank) * 100 + u16::from(slot)).is_none()
+            || self
+                .synth
+                .waveforms
+                .get(u16::from(bank) * 100 + u16::from(slot))
+                .is_none()
         {
             return false;
         }
