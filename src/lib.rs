@@ -18,11 +18,12 @@
 //! ## Features
 //! - `no_std` library optimized for embedded devices
 //! - Lightweight integer-only DSP (no floating-point calculations)
-//! - Wavetable oscillators with additive/subtractive and granular-style waveforms
-//! - Sample playback, including loops and one-shot drum patches
+//! - Wavetable oscillators with additive/subtractive and granular-style waveforms and banked slots
+//! - Sample playback, including loops, one-shot drum patches and samples loaded on demand
 //! - Two-operator FM synthesis
 //! - Customizable JSON and Postcard patches
-//! - Real-time effects (overdrive, bitcrunch, delay, flanger) and low/high/band/notch/shelf filters
+//! - Real-time effects (overdrive, bitcrunch, delay, flanger), input/synth noise gates and low/high/band/notch/shelf filters
+//! - External mono input mixed through the effects chain
 //! - LFO routing, reversed and logarithmic envelopes, mixer and live parameter control
 //! - Modular architecture for easy extension
 //!
@@ -129,6 +130,48 @@
 //!         let _sample: [i16; 2] = synth.clock_and_output();
 //!     }
 //!     println!("___Hi Squeaky Things! can happen at any time ™___");
+//! }
+//! ```
+//!
+//! External mono input can be mixed before the synth effects, output gain and panning.
+//! Independent input and synth gates are configured per patch or through `SynthControl`:
+//! ```rust
+//! use little_weirdo::effects::noise_gate::NoiseGateConfiguration;
+//! use little_weirdo::synth::{
+//!     data::{
+//!         patches::{BoxedPatch, BoxedPatches},
+//!         waveforms::{BoxedWaveform, BoxedWaveforms},
+//!     },
+//!     patch::Patch,
+//!     Synth,
+//! };
+//!
+//! use std::{fs, sync::Arc};
+//!
+//! const SAMPLE_RATE: u16 = 44_100;
+//!
+//! fn main() {
+//!     let mut waveforms = BoxedWaveforms::new();
+//!     for id in 0..10 {
+//!         let filename = format!("examples/soundbank/synth/waveforms/src/{id:03}_sample.raw");
+//!         waveforms.add(BoxedWaveform::new(&fs::read(filename).unwrap()));
+//!     }
+//!
+//!     let mut patches = BoxedPatches::new();
+//!     let patch_data = fs::read("examples/soundbank/synth/patches/original/bass.json").unwrap();
+//!     let patch: Patch = serde_json::from_slice(&patch_data).unwrap();
+//!     patches.add(BoxedPatch::new(patch));
+//!
+//!     let mut synth = Synth::new(SAMPLE_RATE, 0, Arc::new(patches), Arc::new(waveforms));
+//!     synth.control().set_noise_gate_settings(NoiseGateConfiguration {
+//!         input_enabled: true,
+//!         synth_enabled: false,
+//!         threshold_db: 48,
+//!     });
+//!
+//!     let gated = synth.gate_input([1_000, -1_000]);
+//!     let mono_input = gated[0] / 2 + gated[1] / 2;
+//!     let _sample: [i16; 2] = synth.clock_and_output_with_input(mono_input);
 //! }
 //! ```
 

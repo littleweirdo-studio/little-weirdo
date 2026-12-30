@@ -122,6 +122,18 @@ fn one_synth_plays_oscillator_and_sample_patches_from_one_bank() {
 }
 
 #[test]
+fn samples_swapped_in_on_demand_are_played_by_the_next_patch_load() {
+    let mut synth = synth(vec![oscillator_patch(), sample_patch(sample_config())]);
+    let mut on_demand = BoxedSamples::new();
+    on_demand.add(pcm(-6_000, 20_000));
+    synth.set_samples(Arc::new(on_demand));
+
+    synth.load_patch(1).unwrap();
+    synth.note_on(60, 127);
+    assert!(mean(&mut synth, 4_000) < 0, "new sample was not used");
+}
+
+#[test]
 fn sample_patches_are_polyphonic_and_release_through_the_envelope() {
     let mut synth = synth(vec![sample_patch(sample_config())]);
     synth.note_on(60, 127);

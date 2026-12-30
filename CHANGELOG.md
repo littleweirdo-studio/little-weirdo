@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.1.7
+
+### `little_weirdo`
+
+- Added external mono input mixing through `Synth::clock_and_output_with_input`, with the
+  input sharing the synth effects, output gain and panning.
+- Added independent input and synth noise gates (`NoiseGateConfiguration`, patch field
+  `noise_gate`), plus `Synth::gate_input`, `Synth::reset_input_gate` and live controls
+  through `SynthControl`.
+- Added waveform banks for voices, LFOs and FM operators (`waveform_banks` patch field),
+  with sparse waveform and sample insertion, banked live controls, bank-aware drum notes
+  and validation for missing banked waveforms.
+- Added `Synth::set_samples` for loading samples on demand.
+- Optimized the filter hot path and added filter benchmark results to
+  `benches/PERFORMANCE.md`.
+
+Source compatibility: `Patch` has new `waveform_banks` and `noise_gate` fields; struct
+literals must set them or use deserialization. `PatchError` has new
+`UnknownBankedWaveform` and `InvalidNoiseGateThreshold` variants. Older software cannot
+read patches written with the newer Postcard layout. Use `Patch::from_postcard` instead
+of direct `postcard::from_bytes` when loading saved patches.
+
+### `little-commando`
+
+- Updated the `little_weirdo` dependency to 0.1.7.
+
 ## 0.1.6
 
 ### `little_weirdo`

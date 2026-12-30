@@ -4,6 +4,20 @@ use super::SynthControl;
 use crate::effects::overdrive::{KindOfOverdrive, OverdriveConfiguration};
 
 impl SynthControl<'_> {
+    /// Return the current patch's independent noise-gate settings.
+    pub fn noise_gate_settings(&self) -> crate::effects::noise_gate::NoiseGateConfiguration {
+        self.synth.noise_gate_config
+    }
+
+    /// Update the input and synth gates without resetting their signal history.
+    pub fn set_noise_gate_settings(
+        &mut self,
+        mut config: crate::effects::noise_gate::NoiseGateConfiguration,
+    ) {
+        config.threshold_db = (config.threshold_db.min(90) / 3) * 3;
+        self.synth.noise_gate_config = config;
+    }
+
     pub fn overdrive_settings(&self) -> (bool, u8, u16) {
         let kind = match self.synth.overdrive.config.kind {
             KindOfOverdrive::Hard => 0,

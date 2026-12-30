@@ -96,7 +96,7 @@ fn test_fm_patch_postcard_roundtrip() {
 
     let mut encoded = [0; 512];
     let encoded = postcard::to_slice(&patch, &mut encoded).unwrap();
-    let decoded: Patch = postcard::from_bytes(encoded).unwrap();
+    let decoded = Patch::from_postcard(encoded).unwrap();
 
     assert!(decoded.fm_config.enabled);
     assert_eq!(decoded.fm_config.carrier_waveform, 3);
@@ -124,7 +124,7 @@ fn twenty_four_db_filter_mode_roundtrips_in_postcard() {
 
     let mut encoded = [0; 512];
     let encoded = postcard::to_slice(&patch, &mut encoded).unwrap();
-    let decoded: Patch = postcard::from_bytes(encoded).unwrap();
+    let decoded = Patch::from_postcard(encoded).unwrap();
 
     assert!(matches!(
         decoded.filter_config.kind_of_filter,

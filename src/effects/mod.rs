@@ -2,6 +2,7 @@ pub mod bitcrunch;
 pub mod delay;
 pub mod filter;
 pub mod flanger;
+pub mod noise_gate;
 pub mod overdrive;
 
 pub trait Effect {

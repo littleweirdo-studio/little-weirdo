@@ -222,7 +222,7 @@ mod tests {
         let restored: Patch = serde_json::from_str(&json).unwrap();
         let mut buffer = [0; 2048];
         let bytes = postcard::to_slice(&restored, &mut buffer).unwrap();
-        let restored: Patch = postcard::from_bytes(bytes).unwrap();
+        let restored = Patch::from_postcard(bytes).unwrap();
         assert!(synth.control().replace_stored_patch(0, restored));
         synth.load_patch(0).unwrap();
         assert_eq!(synth.control().bitcrunch_settings(), (true, 512, 5));
@@ -291,7 +291,7 @@ mod tests {
             let json_patch: Patch = serde_json::from_str(&json).unwrap();
             let mut buffer = [0; 2048];
             let bytes = postcard::to_slice(&json_patch, &mut buffer).unwrap();
-            let restored: Patch = postcard::from_bytes(bytes).unwrap();
+            let restored = Patch::from_postcard(bytes).unwrap();
             assert!(synth.control().replace_stored_patch(0, restored));
             synth.load_patch(0).unwrap();
             let reloaded = synth.control().get_current_patch();
@@ -362,7 +362,7 @@ mod tests {
         let restored: Patch = serde_json::from_str(&json).unwrap();
         let mut buffer = [0; 2048];
         let bytes = postcard::to_slice(&restored, &mut buffer).unwrap();
-        let restored: Patch = postcard::from_bytes(bytes).unwrap();
+        let restored = Patch::from_postcard(bytes).unwrap();
         assert!(synth.control().replace_stored_patch(0, restored));
         synth.load_patch(0).unwrap();
         assert_eq!(

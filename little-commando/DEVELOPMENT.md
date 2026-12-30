@@ -19,7 +19,7 @@ For prebuilt installation options and user controls, see the [README](README.md)
    Run **Release Little Commando** manually from the Actions tab to build and test all
    targets without publishing; inspect the downloadable workflow artifacts.
 3. Create and push a new tag matching the application version, for example:
-   `git tag v0.1.6` followed by `git push origin v0.1.6`. Existing tags do not trigger
+   `git tag v0.1.7` followed by `git push origin v0.1.7`. Existing tags do not trigger
    the workflow retroactively.
 4. Check the Actions run and the published release: verify all five archives, their
    checksums, and the link to the exact tagged source. Test the extracted application

@@ -47,6 +47,9 @@ const FILTER_LFO_FULL_DEPTH: i16 = 10_000;
 /// Main synthesizer struct that handles audio generation
 pub struct Synth {
     sample_rate: u16,
+    noise_gate_config: crate::effects::noise_gate::NoiseGateConfiguration,
+    input_gate: crate::effects::noise_gate::NoiseGate,
+    synth_gate: crate::effects::noise_gate::NoiseGate,
     /// Array of waveform oscillators for generating sounds
     voices: [waveform_oscillator::WaveformOscillator; AMOUNT_OF_VOICES],
     /// Sample players; `Some` only while the active patch uses a sample source.
@@ -95,6 +98,9 @@ pub struct Synth {
     patches: Arc<BoxedPatches>,
     waveform_count: usize,
     waveforms: Arc<BoxedWaveforms>,
+    non_fm_waveform_banks: [u8; AMOUNT_OF_VOICES],
+    fm_carrier_waveform_bank: u8,
+    fm_modulator_waveform_bank: u8,
     patch_name: alloc::string::String,
 }
 
@@ -184,6 +190,9 @@ impl Synth {
         let mut synth = Self {
             patch_name: patch.name.clone(),
             sample_rate,
+            noise_gate_config: patch.noise_gate,
+            input_gate: crate::effects::noise_gate::NoiseGate::new(sample_rate),
+            synth_gate: crate::effects::noise_gate::NoiseGate::new(sample_rate),
             voices: Synth::init_voices(sample_rate, patch, Arc::clone(&waveforms)),
             sample_voices,
             samples,
@@ -212,6 +221,9 @@ impl Synth {
             } else {
                 patch.synth_config.mode
             },
+            non_fm_waveform_banks: patch.waveform_banks.voices,
+            fm_carrier_waveform_bank: patch.waveform_banks.fm_carrier,
+            fm_modulator_waveform_bank: patch.waveform_banks.fm_modulator,
             patches,
             waveform_count: waveforms.len(),
             waveforms,
@@ -271,12 +283,23 @@ impl Synth {
                 } else {
                     patch.voices[i]
                 };
-                waveform_oscillator::WaveformOscillator::new_with_seed(
+                let mut voice = waveform_oscillator::WaveformOscillator::new_with_seed(
                     config,
                     sample_rate,
                     Arc::clone(&waveforms),
                     23702372039u64.wrapping_add(i as u64),
-                )
+                );
+                let bank = if patch.fm_config.enabled {
+                    if i % 2 == 1 {
+                        patch.waveform_banks.fm_modulator
+                    } else {
+                        patch.waveform_banks.fm_carrier
+                    }
+                } else {
+                    patch.waveform_banks.voices[i]
+                };
+                voice.set_waveform_bank(bank);
+                voice
             });
         voices
     }
@@ -328,13 +351,23 @@ impl Synth {
     ) -> [waveform_oscillator::WaveformOscillator; AMOUNT_OF_VOICES / 2] {
         let voices: [waveform_oscillator::WaveformOscillator; AMOUNT_OF_VOICES / 2] =
             array_init::array_init(|i: usize| {
-                waveform_oscillator::WaveformOscillator::new_lfo(
+                let mut lfo = waveform_oscillator::WaveformOscillator::new_lfo(
                     patch.lfos[i],
                     sample_rate,
                     Arc::clone(&wavetables),
-                )
+                );
+                lfo.set_waveform_bank(patch.waveform_banks.lfos[i]);
+                lfo
             });
         voices
+    }
+
+    /// Replaces the shared sample set, for loading samples on demand.
+    ///
+    /// Active sample players keep playing their previous samples until
+    /// [`Synth::load_patch`] rebuilds them from the new set.
+    pub fn set_samples(&mut self, samples: Arc<BoxedSamples>) {
+        self.samples = samples;
     }
 
     ///
@@ -368,8 +401,14 @@ impl Synth {
         };
         self.fm_config = patch.fm_config;
         self.non_fm_voices = patch.voices;
+        self.non_fm_waveform_banks = patch.waveform_banks.voices;
+        self.fm_carrier_waveform_bank = patch.waveform_banks.fm_carrier;
+        self.fm_modulator_waveform_bank = patch.waveform_banks.fm_modulator;
         self.external_filter = patch.external_filter;
         self.digital_gain = patch.digital_gain;
+        self.noise_gate_config = patch.noise_gate;
+        self.input_gate.reset();
+        self.synth_gate.reset();
         self.lfo_filter_cutoff = None;
         let (internal_filter, external_filter) = patch.filter_configs();
         self.internal_filter_config = internal_filter;
@@ -386,6 +425,15 @@ impl Synth {
                 patch.voices[i]
             };
             self.voices[i].reload(config);
+            self.voices[i].set_waveform_bank(if patch.fm_config.enabled {
+                if i % 2 == 1 {
+                    patch.waveform_banks.fm_modulator
+                } else {
+                    patch.waveform_banks.fm_carrier
+                }
+            } else {
+                patch.waveform_banks.voices[i]
+            });
             self.envelops[i].reload(patch.envelops[i]);
             self.envelops[i].reversed = patch.reversed_envelopes & (1 << i) != 0;
             self.envelops[i].set_curve(if patch.logarithmic_envelopes & (1 << i) != 0 {
@@ -396,6 +444,7 @@ impl Synth {
         }
         for i in 0..self.lfo.len() {
             self.lfo[i].reload_lfo(patch.lfos[i]);
+            self.lfo[i].set_waveform_bank(patch.waveform_banks.lfos[i]);
         }
 
         self.router.reload(patch.routering_config);
@@ -437,6 +486,10 @@ impl Synth {
     /// # Returns
     /// An array containing the left and right channel samples.
     fn clock(&mut self) -> [i16; 2] {
+        self.clock_with_input(0)
+    }
+
+    fn clock_with_input(&mut self, input: i16) -> [i16; 2] {
         let mut voice_outputs = [0; AMOUNT_OF_VOICES];
         let mut envelope_outputs = [0; AMOUNT_OF_VOICES];
         let mut lfo_outputs = [0; AMOUNT_OF_VOICES / 2];
@@ -446,7 +499,13 @@ impl Synth {
         self.render_lfos(&mut lfo_outputs);
         self.apply_voice_lfo(&mut voice_outputs, &lfo_outputs);
 
-        let mono_sound = self.mix_voices(&voice_outputs, &envelope_outputs);
+        let voice = self.mix_voices(&voice_outputs, &envelope_outputs);
+        let voice = self.synth_gate.process(
+            [voice, voice],
+            self.noise_gate_config.synth_enabled,
+            self.noise_gate_config.threshold_db,
+        )[0];
+        let mono_sound = voice.saturating_add(input);
         self.apply_filter_lfo(&lfo_outputs);
         let mono_sound = self.apply_effects(mono_sound);
         self.pan(mono_sound, &lfo_outputs)
@@ -568,17 +627,12 @@ impl Synth {
             let lfo_filter = (i32::from(base) + i32::from(math::percentage(depth, offset)))
                 .clamp(0, i32::from(u16::MAX)) as u16;
             self.lfo_filter_cutoff = Some(lfo_filter);
-            if self.internal_filter_config.enabled
-                && self.filter.config.cutoff_frequency != lfo_filter
-            {
-                let mut config = self.internal_filter_config;
-                config.cutoff_frequency = lfo_filter;
-                self.filter.reload(config);
+            if self.internal_filter_config.enabled {
+                self.filter.set_cutoff(lfo_filter);
             }
-        } else if self.filter.config.cutoff_frequency
-            != self.internal_filter_config.cutoff_frequency
-        {
-            self.filter.reload(self.internal_filter_config);
+        } else {
+            self.filter
+                .set_cutoff(self.internal_filter_config.cutoff_frequency);
         }
     }
 
@@ -778,6 +832,28 @@ impl Synth {
         self.clock()
     }
 
+    /// Gate the stereo input before either dry mixing or shared effects.
+    pub fn gate_input(&mut self, input: [i16; 2]) -> [i16; 2] {
+        self.input_gate.process(
+            input,
+            self.noise_gate_config.input_enabled,
+            self.noise_gate_config.threshold_db,
+        )
+    }
+
+    /// Reset input detector state after the input stream changes.
+    pub fn reset_input_gate(&mut self) {
+        self.input_gate.reset();
+    }
+
+    /// Generates one stereo sample, mixing a mono input before the synth effects.
+    ///
+    /// The input shares the synth's effects, output gain and panning. The sum of
+    /// the input and voices saturates to the 16-bit sample range before effects.
+    pub fn clock_and_output_with_input(&mut self, input: i16) -> [i16; 2] {
+        self.clock_with_input(input)
+    }
+
     /// Check if the note is within the valid range (C0 to C8)
     /// Returns true if the note is outside the valid range
     fn range_safeguard(&mut self, note: u8) -> bool {
@@ -850,6 +926,44 @@ mod tests {
             "../examples/soundbank/synth/waveforms/src/000_sample.raw"
         )));
         Synth::new(44_100, 0, Arc::new(patches), Arc::new(waveforms))
+    }
+
+    #[test]
+    fn external_input_runs_through_overdrive_and_delay() {
+        let mut dry = tuning_synth(false);
+        let mut wet = tuning_synth(false);
+        wet.control().toggle_overdrive();
+        let mut delay = wet.delay.config;
+        delay.enabled = true;
+        delay.delay_time = 1;
+        delay.mix_percentage = 100;
+        delay.feedback = false;
+        wet.delay.reload(delay, wet.sample_rate);
+
+        let dry_sample = dry.clock_and_output_with_input(10_000);
+        let wet_sample = wet.clock_and_output_with_input(10_000);
+        assert_ne!(dry_sample, [0, 0]);
+        assert!(wet_sample[0].abs() < dry_sample[0].abs());
+        let mut heard_echo = false;
+        for _ in 0..50 {
+            assert_eq!(dry.clock_and_output_with_input(0), [0, 0]);
+            heard_echo |= wet.clock_and_output_with_input(0) != [0, 0];
+        }
+        assert!(heard_echo);
+    }
+
+    #[test]
+    fn zero_input_preserves_original_synth_output() {
+        let mut original = tuning_synth(false);
+        let mut with_input = tuning_synth(false);
+        original.note_on(60, 127);
+        with_input.note_on(60, 127);
+        for _ in 0..1000 {
+            assert_eq!(
+                original.clock_and_output(),
+                with_input.clock_and_output_with_input(0)
+            );
+        }
     }
 
     #[test]
@@ -1041,7 +1155,7 @@ mod tests {
         }
         let mut buffer = [0; 512];
         let bytes = postcard::to_slice(&saved, &mut buffer).unwrap();
-        let restored: Patch = postcard::from_bytes(bytes).unwrap();
+        let restored = Patch::from_postcard(bytes).unwrap();
         assert!(synth.control().replace_stored_patch(0, restored));
         synth.note_off(24);
         synth.load_patch(0).unwrap();

@@ -50,7 +50,7 @@ fn fm_toggle_preserves_voice_settings_and_round_trips_patches() {
     }
     let mut bytes = [0; 1024];
     let encoded = postcard::to_slice(&saved, &mut bytes).unwrap();
-    let restored: Patch = postcard::from_bytes(encoded).unwrap();
+    let restored = Patch::from_postcard(encoded).unwrap();
     assert!(synth.control().replace_stored_patch(0, restored));
     synth.note_on(64, 127);
     synth.control().set_fm_enabled(false);
@@ -258,7 +258,7 @@ fn quad_envelopes_split_shared_routes_without_losing_held_notes_or_patch_values(
 
     let mut buffer = [0; 512];
     let bytes = postcard::to_slice(&saved, &mut buffer).unwrap();
-    let restored: Patch = postcard::from_bytes(bytes).unwrap();
+    let restored = Patch::from_postcard(bytes).unwrap();
     assert!(synth.control().replace_stored_patch(0, restored));
     synth.load_patch(0).unwrap();
     let loaded = synth.control().get_current_patch();
@@ -354,7 +354,7 @@ fn quad_voice_groups_edit_independently_and_survive_patch_reload() {
     let saved = synth.control().get_current_patch();
     let mut buffer = [0; 512];
     let encoded = postcard::to_slice(&saved, &mut buffer).unwrap();
-    let restored: Patch = postcard::from_bytes(encoded).unwrap();
+    let restored = Patch::from_postcard(encoded).unwrap();
     assert!(synth.control().replace_stored_patch(0, restored));
     synth.control().change_all_voices_noise(NoiseKind::Brown);
     synth.load_patch(0).unwrap();
@@ -549,7 +549,7 @@ fn bipoly_groups_edit_both_notes_independently_and_survive_reload() {
     synth.note_off(64);
     let mut buffer = [0; 512];
     let bytes = postcard::to_slice(&saved, &mut buffer).unwrap();
-    let restored: Patch = postcard::from_bytes(bytes).unwrap();
+    let restored = Patch::from_postcard(bytes).unwrap();
     assert!(synth.control().replace_stored_patch(0, restored));
     synth.load_patch(0).unwrap();
     let loaded = synth.control().get_current_patch();
@@ -695,7 +695,7 @@ fn mono_layers_edit_one_oscillator_and_envelope_at_a_time() {
         .all(|envelope| envelope.clock_fixed() == 0));
     let mut buffer = [0; 512];
     let bytes = postcard::to_slice(&saved, &mut buffer).unwrap();
-    let restored: Patch = postcard::from_bytes(bytes).unwrap();
+    let restored = Patch::from_postcard(bytes).unwrap();
     assert!(synth.control().replace_stored_patch(0, restored));
     synth.load_patch(0).unwrap();
     let loaded = synth.control().get_current_patch();
@@ -780,7 +780,7 @@ fn changing_mode_clears_notes_and_saved_patch_preserves_all_modes() {
         let saved = synth.control().get_current_patch();
         let mut buffer = [0; 512];
         let encoded = postcard::to_slice(&saved, &mut buffer).unwrap();
-        let restored: Patch = postcard::from_bytes(encoded).unwrap();
+        let restored = Patch::from_postcard(encoded).unwrap();
         assert_eq!(restored.synth_config.mode, mode);
         assert!(synth.control().replace_stored_patch(0, restored));
         let other = if mode == SynthMode::Mono {

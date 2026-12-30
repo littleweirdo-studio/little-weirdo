@@ -19,6 +19,81 @@
       "default": 100,
       "description": "Depth of the symmetric filter cutoff sweep around the configured cutoff as a percentage; omitted means 100"
     },
+    "waveform_banks": {
+      "type": "object",
+      "properties": {
+        "voices": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4
+          },
+          "minItems": 8,
+          "maxItems": 8,
+          "description": "Waveform bank per voice; collection index is bank * 100 + slot"
+        },
+        "lfos": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4
+          },
+          "minItems": 4,
+          "maxItems": 4,
+          "description": "Waveform bank per LFO; collection index is bank * 100 + slot"
+        },
+        "fm_carrier": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4,
+          "description": "Waveform bank for FM carriers"
+        },
+        "fm_modulator": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4,
+          "description": "Waveform bank for FM modulators"
+        }
+      },
+      "required": [
+        "voices",
+        "lfos",
+        "fm_carrier",
+        "fm_modulator"
+      ],
+      "description": "Optional waveform bank selections; omitted banks default to 0"
+    },
+    "noise_gate": {
+      "type": "object",
+      "properties": {
+        "input_enabled": {
+          "type": "boolean",
+          "default": false,
+          "description": "Gate the stereo software input before mixing"
+        },
+        "synth_enabled": {
+          "type": "boolean",
+          "default": false,
+          "description": "Gate the synth voices before the shared effects"
+        },
+        "threshold_db": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 90,
+          "multipleOf": 3,
+          "default": 48,
+          "description": "Opening threshold in negative dBFS, in 3 dB steps"
+        }
+      },
+      "required": [
+        "input_enabled",
+        "synth_enabled",
+        "threshold_db"
+      ],
+      "description": "Optional independent input and synth noise-gate settings"
+    },
     "voices": {
       "type": "array",
       "items": {
@@ -26,20 +101,9 @@
         "properties": {
           "soundbank_index": {
             "type": "integer",
-            "enum": [
-              0,
-              1,
-              2,
-              3,
-              4,
-              5,
-              6,
-              7,
-              8,
-              9,
-              255
-            ],
-            "description": "Index of the wavetable to use for this voice (0-9) / 255 = legacy white noise"
+            "minimum": 0,
+            "maximum": 255,
+            "description": "Wavetable slot within the voice's bank (0-99) or 255 for legacy white noise"
           },
           "noise": {
             "type": "string",
@@ -126,7 +190,9 @@
         "properties": {
           "soundbank_index": {
             "type": "integer",
-            "description": "Index of the wavetable to use for LFO waveform (0-9)"
+            "minimum": 0,
+            "maximum": 99,
+            "description": "Wavetable slot within the LFO's bank (0-99)"
           },
           "time": {
             "type": "integer",
@@ -482,11 +548,11 @@
                   "type": "integer",
                   "minimum": 0,
                   "maximum": 255,
-                  "description": "Index of the raw 16-bit little-endian mono PCM sample"
+                  "description": "Index of the raw 16-bit little-endian mono PCM sample; also selects the drum bank (sample_id / 100)"
                 },
                 "is_drums": {
                   "type": "boolean",
-                  "description": "MIDI notes from 36 select samples (note - 36) instead of pitch; requires one_shot"
+                  "description": "MIDI notes from 36 select slots in the sample_id bank (bank * 100 + note - 36) instead of pitch; requires one_shot"
                 },
                 "one_shot": {
                   "type": "boolean",

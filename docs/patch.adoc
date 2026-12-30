@@ -8,12 +8,28 @@ Patches define the complete configuration of the synthesizer, including voice se
 
 Each patch contains 8 voices, each with:
 
-- soundbank_index: Selects wavetable (0-254) or legacy white noise (255)
+- soundbank_index: Selects a wavetable slot (0-99) within the voice's bank or white noise (255)
 - noise: Selects `None`, `White`, `Pink`, or `Brown`; `None` keeps wavetable behavior
 - glide: Enables pitch glide
 - glide_rate: Controls glide speed
 - detune: Semitone detuning
 - freq_detune: Frequency detuning in Hz
+
+=== Waveform Banks
+
+The optional `waveform_banks` field selects which waveform bank each voice, LFO and FM
+operator reads from. The waveform index in the patch is the slot inside that bank. Banks
+0-4 hold slots 0-99, so the waveform collection index is `bank * 100 + slot`; omitted
+banks default to bank 0. `BoxedWaveforms::insert` can populate sparse slots and
+`BoxedWaveforms::step` skips empty slots.
+
+- `voices`: Bank per voice (array of 8 values)
+- `lfos`: Bank per LFO (array of 4 values)
+- `fm_carrier`: Bank for FM carriers
+- `fm_modulator`: Bank for FM modulators
+
+Missing or out-of-range banked references fail patch validation with
+`PatchError::UnknownBankedWaveform`.
 
 === Envelope Configuration
 
@@ -32,7 +48,7 @@ envelopes) when omitted.
 
 Four LFOs provide modulation:
 
-- soundbank_index: Wavetable selection (0-254)
+- soundbank_index: Wavetable slot selection within the LFO's bank (0-99)
 - time: Oscillation period in hundredths of a second (for example, 100 is 1 second and 500 is 5 seconds; 0 disables the LFO)
 
 LFOs use the same per-sample waveform oscillator as audible voices. Their
@@ -53,8 +69,8 @@ up to four notes; the configured synth mode can impose a lower note limit
 and FM is disabled unless `enabled` is true:
 
 - `enabled`: Enable FM for all voices (default `false`)
-- `carrier_waveform`: Wavetable index for each carrier (default `0`)
-- `modulator_waveform`: Wavetable index for the modulator (default `0`, the sine table)
+- `carrier_waveform`: Wavetable slot for each carrier (default `0`)
+- `modulator_waveform`: Wavetable slot for the modulator (default `0`, the sine table)
 - `modulator_ratio`: Integer multiplier of the note frequency for the modulator (default `1`; zero is treated as `1`)
 - `modulation_depth_hz`: Peak carrier frequency deviation in Hz (default `100`)
 
@@ -101,7 +117,7 @@ filter, and main gain, before panning; boosted samples are clipped to the
 16-bit output range. With `external_filter` enabled, it is applied before the
 external filter. Live gain can be set using `SynthControl::set_digital_gain`.
 Existing patches default to unity gain.
-Use `Patch::from_postcard` to load older Postcard patches.
+Use `Patch::from_postcard` to load saved Postcard patches; it accepts current and older layouts.
 
 === Effects Configuration
 
@@ -114,6 +130,23 @@ Use `Patch::from_postcard` to load older Postcard patches.
 - Flanger: Modulated delay with `enabled`, `base_delay_time_ms`, `depth_ms`, `rate_hz`, and `mix_percentage`
 
 Flanger delay and depth values are expressed in milliseconds, `rate_hz` is the modulation frequency, and `mix_percentage` ranges from 0 to 100. The processing order is overdrive, bitcrunch, delay, flanger, then filter. Omitting `flanger_config` keeps the effect disabled for compatibility with existing JSON patches.
+
+=== Noise Gate Configuration
+
+The optional `noise_gate` field configures independent gates for the software input and
+the synth voices:
+
+- `input_enabled`: Gate the stereo input passed to `Synth::gate_input` (default `false`)
+- `synth_enabled`: Gate the mixed voices before the shared effects (default `false`)
+- `threshold_db`: Opening threshold in negative dBFS, in 3 dB steps from 0 to 90 (default `48`)
+
+The gate uses a peak detector with hysteresis, hold and ramped attack/release. Disabling a
+gate ramps back to bit-exact bypass. `SynthControl::noise_gate_settings` and
+`SynthControl::set_noise_gate_settings` read and update the live settings without resetting
+the detector; `Synth::reset_input_gate` clears input detector state after a stream change.
+An invalid threshold fails validation with `PatchError::InvalidNoiseGateThreshold`.
+External mono input can be mixed into the output with `Synth::clock_and_output_with_input`;
+it is added to the gated voice mix before the effects, output gain and panning.
 
 === Routing Configuration
 
@@ -148,6 +181,11 @@ The mode affects how many voices are allocated and how the voices are configured
 `{"Samples": {"sample_id", "is_drums", "loop_start", "loop_end", "one_shot", "base_key"}}`.
 Sample patches play raw 16-bit mono PCM supplied to `Synth::with_samples`, shaped by the
 patch envelopes, filter and effects. FM and oscillator-only settings do not apply to them.
-Drum patches map note `36 + n` to sample `n` and must be `one_shot`; looping requires
-`loop_start < loop_end <= sample length`. Postcard patches gain a trailing `source` field;
-`Patch::from_postcard` accepts older data without it.
+`Synth::set_samples` replaces the shared sample set for loading samples on demand; active
+sample players keep their previous samples until the next `Synth::load_patch`.
+`BoxedSamples::insert` can populate sparse sample slots, including slots above 99.
+Drum patches map note `36 + n` to slot `n` in the bank containing `sample_id`
+(`sample_id / 100 * 100 + n`) and must be `one_shot`; notes without a sample in that bank
+are ignored. Looping requires `loop_start < loop_end <= sample length`. Postcard patches
+gain trailing `source`, `waveform_banks` and `noise_gate` fields; `Patch::from_postcard`
+accepts older data without them.

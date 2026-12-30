@@ -4,6 +4,14 @@ use super::{SynthControl, VoiceGroup};
 use crate::synth::{noise::NoiseKind, AMOUNT_OF_VOICES};
 
 impl SynthControl<'_> {
+    /// Find the next populated waveform slot across all banks.
+    pub fn step_waveform(&self, current: u16, clockwise: bool) -> Option<u16> {
+        self.synth
+            .waveforms
+            .step(current, clockwise)
+            .filter(|index| *index < 500)
+    }
+
     /// Change the waveform of all oscillators.
     ///
     /// Oscillator controls return `false` without changes while a sample
@@ -19,8 +27,45 @@ impl SynthControl<'_> {
         }
         if self.synth.fm_config.enabled {
             self.synth.fm_config.carrier_waveform = voice_id;
+            self.synth.fm_carrier_waveform_bank = 0;
             for voice in self.synth.voices.iter_mut().step_by(2) {
+                voice.set_waveform_bank(0);
                 voice.change_waveform(voice_id);
+            }
+            return true;
+        }
+        for (i, voice) in self.synth.voices.iter_mut().enumerate() {
+            if group.contains(i) {
+                let mut config = voice.config;
+                config.soundbank_index = voice_id;
+                voice.reload(config);
+                voice.set_waveform_bank(0);
+            }
+        }
+        true
+    }
+
+    /// Change the waveform of the selected oscillator group using bank and slot.
+    pub fn change_voices_banked(&mut self, group: VoiceGroup, bank: u8, slot: u8) -> bool {
+        if self.synth.sample_voices.is_some() {
+            return false;
+        }
+        if bank >= 5
+            || slot >= 100
+            || self
+                .synth
+                .waveforms
+                .get(u16::from(bank) * 100 + u16::from(slot))
+                .is_none()
+        {
+            return false;
+        }
+        if self.synth.fm_config.enabled {
+            self.synth.fm_config.carrier_waveform = slot;
+            self.synth.fm_carrier_waveform_bank = bank;
+            for voice in self.synth.voices.iter_mut().step_by(2) {
+                voice.set_waveform_bank(bank);
+                voice.change_waveform(slot);
             }
             return true;
         }
@@ -29,8 +74,9 @@ impl SynthControl<'_> {
                 continue;
             }
             let mut config = self.synth.voices[i].config;
-            config.soundbank_index = voice_id;
+            config.soundbank_index = slot;
             self.synth.voices[i].reload(config);
+            self.synth.voices[i].set_waveform_bank(bank);
         }
         true
     }
