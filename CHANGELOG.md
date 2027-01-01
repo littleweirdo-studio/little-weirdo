@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### `little_weirdo`
+
+- Made the shelf filters cheaper on 32-bit targets by replacing the overflow-checked
+  64-bit multiply with two 32-bit multiplies. The output is unchanged.
+
 ## 0.1.7
 
 ### `little_weirdo`

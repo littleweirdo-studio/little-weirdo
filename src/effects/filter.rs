@@ -402,12 +402,14 @@ const DB_GAIN_Q16: [u32; 25] = [
     73533, 82505, 92572, 103868, 116541, 130762, 146717, 164619, 184706, 207243, 232531, 260904,
 ];
 
-fn shelf_coefficients(config: FilterConfig, stage_gain: u64) -> [i64; 3] {
+/// Every coefficient fits in `i32`: a section boosts by at most 6 dB, so no
+/// magnitude reaches `2.0` in Q30.
+fn shelf_coefficients(config: FilterConfig, stage_gain: u64) -> [i32; 3] {
     if config.cutoff_frequency == 0 {
         return [
             match config.kind_of_filter {
-                KindOfFilter::LowShelf => SHELF_ONE,
-                KindOfFilter::HighShelf => (stage_gain as i64) << 14,
+                KindOfFilter::LowShelf => SHELF_ONE as i32,
+                KindOfFilter::HighShelf => ((stage_gain as i64) << 14) as i32,
                 _ => unreachable!("only shelf filters have shelf coefficients"),
             },
             0,
@@ -424,29 +426,40 @@ fn shelf_coefficients(config: FilterConfig, stage_gain: u64) -> [i64; 3] {
         _ => unreachable!("only shelf filters have shelf coefficients"),
     };
     [
-        b0 * SHELF_ONE / denominator,
-        b1 * SHELF_ONE / denominator,
-        (SHELF_ONE - g) * SHELF_ONE / denominator,
+        (b0 * SHELF_ONE / denominator) as i32,
+        (b1 * SHELF_ONE / denominator) as i32,
+        ((SHELF_ONE - g) * SHELF_ONE / denominator) as i32,
     ]
 }
 
 #[cold]
 #[inline(never)]
-fn shelf_mul_wide(coefficient: i64, value: i64) -> i64 {
+fn shelf_mul_wide(coefficient: i32, value: i64) -> i64 {
     ((i128::from(coefficient) * i128::from(value)) >> 30)
         .clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64
 }
 
-fn shelf_mul(coefficient: i64, value: i64) -> i64 {
-    match coefficient.checked_mul(value) {
-        Some(product) => product >> 30,
-        None => shelf_mul_wide(coefficient, value),
+/// Compute `(coefficient * value) >> 30`, saturating to `i64`.
+///
+/// The value is split into 32-bit halves so that 32-bit targets need only two
+/// 32x32 multiplies instead of an overflow-checked 64x64 multiply.
+#[inline]
+fn shelf_mul(coefficient: i32, value: i64) -> i64 {
+    // The high product is a multiple of 2^32, so shifting it right by 30 is
+    // an exact multiplication by 4.
+    let high = i64::from(coefficient) * (value >> 32);
+    let low = (i64::from(coefficient) * i64::from(value as u32)) >> 30;
+    // `low` is below 2^33, so the sum cannot overflow inside this range.
+    if (-(1 << 60)..(1 << 60)).contains(&high) {
+        (high << 2) + low
+    } else {
+        shelf_mul_wide(coefficient, value)
     }
 }
 
 #[derive(Clone, Copy, Default)]
 struct ShelfStage {
-    coefficients: [i64; 3],
+    coefficients: [i32; 3],
     previous_input: i64,
     previous_output: i64,
 }
@@ -859,6 +872,53 @@ mod tests {
             self.previous_input = input;
             self.previous_output = output;
             output
+        }
+    }
+
+    #[test]
+    fn shelf_coefficients_fit_in_i32_for_every_setting() {
+        for kind in [KindOfFilter::LowShelf, KindOfFilter::HighShelf] {
+            for sections in [2, 4] {
+                for gain_db in -12..=12 {
+                    let stage_gain = reference_shelf_gain(gain_db, sections);
+                    let mut config = config(0, 0, FilterSlope::Db12);
+                    config.kind_of_filter = kind;
+                    for cutoff in 0..=u16::MAX {
+                        config.cutoff_frequency = cutoff;
+                        assert_eq!(
+                            super::shelf_coefficients(config, stage_gain).map(i64::from),
+                            reference_shelf_coefficients(config, stage_gain),
+                            "sections {sections}, gain {gain_db}, cutoff {cutoff}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn split_shelf_multiply_matches_wide_multiply() {
+        let coefficients = [i32::MIN, -(1 << 30), -1, 0, 1, 1 << 30, i32::MAX];
+        let mut values = std::vec![i64::MIN, i64::MIN + 1, -1, 0, 1, i64::MAX - 1, i64::MAX];
+        for shift in 1..63 {
+            let power = 1_i64 << shift;
+            values.extend([power - 1, power, power + 1, -power - 1, -power, -power + 1]);
+        }
+        let mut random = 0x9e37_79b9_7f4a_7c15_u64;
+        for index in 0..10_000 {
+            random ^= random << 13;
+            random ^= random >> 7;
+            random ^= random << 17;
+            values.push(random as i64 >> (index % 40));
+        }
+        for &value in &values {
+            for coefficient in coefficients.into_iter().chain([value as i32]) {
+                assert_eq!(
+                    super::shelf_mul(coefficient, value),
+                    reference_shelf_mul(i64::from(coefficient), value),
+                    "coefficient {coefficient}, value {value}"
+                );
+            }
         }
     }
 
